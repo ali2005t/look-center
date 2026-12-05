@@ -6,12 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>الاشتراكات والأسعار</title>
   <link rel="stylesheet" href="css/main.css?v=sidebar-v5" />
-  <link rel="stylesheet" href="css/subscriptions.css?v=inventory-v1" />
-  <link rel="stylesheet" href="css/look-theme.css?v=look-v6" />
+  <link rel="stylesheet" href="css/subscriptions.css?v=offers-layout-v1" />
+  <link rel="stylesheet" href="css/look-theme.css?v=look-v9" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
 </head>
 
-<body>
+<body class="subscriptions-page">
 
   <!-- الهيدر -->
   <header class="main-header">
@@ -94,13 +94,13 @@
 
   <!-- المحتوى -->
   <main class="subscriptions-content">
-    <section class="form-section">
+    <section class="form-section add-subscription-section">
       <details class="add-subscription-details">
         <summary><i class="fas fa-plus" aria-hidden="true"></i> إضافة اشتراك جديد</summary>
         <form id="add-subscription-form">
-        <div id="linked-subscription-group" style="display:none;margin-bottom:8px;">
+        <div id="linked-subscription-group" class="add-subscription-wide" style="display:none;">
           <label style="display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;">
-            📚 الاشتراكات الأب المرتبطة بهذه الملزمة <small style="color:#666;font-weight:normal;">(يمكنك اختيار أكثر من اشتراك)</small>
+            باقات الملازم المرتبطة <small style="color:#666;font-weight:normal;">(اختياري)</small>
           </label>
           <div id="linked-subscriptions-checklist" style="max-height:140px;overflow-y:auto;border:1px solid #cde4ff;border-radius:6px;padding:8px;background:#fcfdff;margin-bottom:6px;">
             <p style="margin:0;color:#888;font-size:12px;">اختر الفرقة لعرض باقات الملازم المتاحة</p>
@@ -109,16 +109,17 @@
             <option value="">-- بدون اشتراك مرتبط --</option>
           </select>
         </div>
-          <div id="booklet-order-field" hidden>
+          <div id="booklet-order-field" class="add-subscription-field" hidden>
             <label for="booklet-order" style="display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;">ترتيب الملزمة داخل الاشتراك</label>
             <input id="booklet-order" type="number" min="1" step="1" placeholder="مثال: 1" />
           </div>
-          <label id="name-label" for="name" style="display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;">📝 اسم
-            الاشتراك</label>
+        <div class="add-subscription-field add-subscription-wide">
+        <label id="name-label" for="name">اسم الاشتراك</label>
         <input type="text" placeholder="مثال: مقيد، اشتراك نصف سنة..." id="name" required />
+        </div>
 
-        <label for="type" style="display:block;margin-top:10px;margin-bottom:4px;font-weight:bold;color:#1976d2;">📂 نوع
-          الاشتراك</label>
+        <div class="add-subscription-field">
+        <label for="type">نوع الاشتراك</label>
         <select id="type">
           <option value="">اختر النوع</option>
           <option value="كورسات">كورسات</option>
@@ -126,9 +127,10 @@
           <option value="محاضرات فردية">محاضرات فردية</option>
           <option value="ملازم فردية">ملازم فردية</option>
         </select>
+        </div>
 
-        <label for="grade" style="display:block;margin-top:10px;margin-bottom:4px;font-weight:bold;color:#1976d2;">🎓
-          الفرقة الدراسية</label>
+        <div class="add-subscription-field">
+        <label for="grade">الفرقة الدراسية</label>
         <select id="grade">
           <option value="">اختر الفرقة</option>
           <option value="أولى">أولى</option>
@@ -136,26 +138,30 @@
           <option value="ثالثة">ثالثة</option>
           <option value="رابعة">رابعة</option>
         </select>
+        </div>
 
-        <label for="price" style="display:block;margin-top:10px;margin-bottom:4px;font-weight:bold;color:#1976d2;">💰
-          السعر (بالجنيه)</label>
+        <div class="add-subscription-field">
+        <label for="price">السعر بالجنيه</label>
         <input type="number" id="price" placeholder="مثال: 250" required />
+        </div>
 
-        <div id="booklet-stock-field" hidden>
+        <div id="booklet-stock-field" class="add-subscription-field" hidden>
           <label for="stock" style="display:block;margin-top:10px;margin-bottom:4px;font-weight:bold;color:#1976d2;">📦
             المخزون المتوفر <small style="color:#888;font-weight:normal;">(للملازم فقط)</small></label>
           <input type="number" id="stock" placeholder="مثال: 50" min="0" step="1" value="0" />
         </div>
 
-        <button type="submit">إضافة</button>
+        <div class="add-subscription-footer add-subscription-wide"><button type="submit">إضافة الاشتراك</button></div>
         </form>
       </details>
     </section>
 
-    <section class="table-section">
+    <section class="table-section subscription-list-section">
       <div class="subscriptions-table-toolbar">
-        <h2>كل الاشتراكات</h2>
-        <label for="subscription-type-filter">تصفية النوع</label>
+        <h2 id="subscriptions-list-title">كل الاشتراكات</h2>
+        <a class="offer-management-link" href="#offer-management"><i class="fa-solid fa-tags" aria-hidden="true"></i> إدارة العروض</a>
+        <div class="subscription-type-control">
+        <label for="subscription-type-filter">نوع الاشتراك</label>
         <select id="subscription-type-filter">
           <option value="">كل الأنواع</option>
           <option value="كورسات">كورسات</option>
@@ -163,11 +169,13 @@
           <option value="ملازم فردية">ملازم فردية</option>
           <option value="محاضرات فردية">محاضرات فردية</option>
         </select>
+        </div>
       </div>
-      <table id="subscriptions-table">
+      <div class="subscriptions-list-scroll" role="region" aria-labelledby="subscriptions-list-title" tabindex="0">
+      <table id="subscriptions-table" aria-labelledby="subscriptions-list-title">
         <thead>
           <tr>
-            <th></th>
+            <th aria-label="ترتيب الصف"></th>
             <th>الاسم (أ–ي)</th>
             <th>النوع</th>
             <th>مرتبط بـ</th>
@@ -185,6 +193,7 @@
           <!-- الاشتراكات هتتحط هنا -->
         </tbody>
       </table>
+      </div>
       <section class="inventory-report" aria-labelledby="inventory-report-title">
         <div class="inventory-report-heading">
           <div>
@@ -308,6 +317,38 @@
         </tbody>
       </table>
     </section>
+
+    <section id="offer-management" class="table-section offer-management-section">
+      <div class="offer-section-heading">
+        <span class="offer-section-icon"><i class="fa-solid fa-tags" aria-hidden="true"></i></span>
+        <div>
+          <span class="offer-section-kicker">OFFERS</span>
+          <h2 class="offer-section-title">إدارة العروض</h2>
+          <p>كوّن عرضًا يجمع كورسًا وملازم بسعر خاص، وتابع العروض المحفوظة من هنا.</p>
+        </div>
+      </div>
+      <form id="offer-form" hidden>
+        <div class="offer-fields">
+          <label class="offer-name-field">اسم العرض <input name="offerName" placeholder="مثال: كورس وملازم الترم الأول" required maxlength="120"></label>
+          <label>الفرقة <select name="grade" required></select></label>
+          <label>الكورس <select name="courseId" required></select></label>
+          <label>الملازم <select name="bookletId" required></select></label>
+          <label>سعر العرض بالجنيه <input name="price" type="number" min="0" step="0.01" required></label>
+          <label class="offer-active-field"><input name="active" type="checkbox" checked> <span>عرض نشط <small>يظهر في الكاشير</small></span></label>
+        </div>
+        <dl id="offer-price-summary">
+          <div><dt>السعر الأصلي</dt><dd data-offer-total>—</dd></div>
+          <div><dt>سعر العرض</dt><dd data-offer-price>—</dd></div>
+          <div><dt>التوفير</dt><dd data-offer-saving>—</dd></div>
+        </dl>
+        <div class="offer-actions">
+          <button type="submit">حفظ العرض</button>
+          <button type="reset">عرض جديد</button>
+        </div>
+      </form>
+      <p id="offer-management-status" role="status">جاري التحقق من صلاحية إدارة العروض…</p>
+      <ul id="offer-list"></ul>
+    </section>
   </main>
 
   <div id="logout-modal"
@@ -335,7 +376,8 @@
   <script type="module" src="js/header.js?v=permissions-v11"></script>
   <script src="js/mobile-dropdown-menu.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
-  <script type="module" src="js/subscriptions.js?v=inventory-v4"></script>
+  <script type="module" src="js/subscriptions.js?v=inventory-v9"></script>
+  <script type="module" src="js/offer-management.js?v=layout-v1"></script>
   <script>
     // تغيير اسم الحقل حسب النوع المختار
     document.getElementById('type').addEventListener('change', function () {

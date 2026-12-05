@@ -26,6 +26,7 @@ if (printBtn) {
   });
 }
 import { db } from './firebase.js';
+import { loadActiveOffers, saveOfferSale } from './offer-sale.js';
 import { collection, getDocs, addDoc, Timestamp, doc, getDoc, updateDoc, query, where, runTransaction } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 import { getInstallmentSummary, isInstallmentInvoice, showInstallmentPaymentDialog } from './installment-payments.js?v=vip-payment-mode-v1';
@@ -630,6 +631,8 @@ async function openStudentProfile(studentKey) {
     const newest = records[0];
     studentProfileModal.dataset.studentName = newest.student || '';
     studentProfileModal.dataset.studentPhone = newest.phone || '';
+    studentProfileModal.dataset.studentStudyType = records.map(record => record.data.studyType)
+      .find(value => value === 'انتظام' || value === 'انتساب') || '';
     const subscriptionDatedRecords = records.filter(record => record.isPortalRegistration || record.isVipRegistration
       ? record.items.length > 0
       : !['ملازم فردية', 'محاضرات فردية'].includes(record.subType));
@@ -672,7 +675,7 @@ async function openStudentProfile(studentKey) {
           : record.data.paymentStatus === 'partial' ? 'مدفوع جزئيًا' : 'غير مدفوع')
         : (record.data.payment || 'غير محدد');
       const itemsAmount = record.items.reduce((sum, item) => sum + (Number(item.price) || 0), 0);
-      const amount = installmentSummary
+      const amount = record.data.offer ? Number(record.data.offer.price) : installmentSummary
         ? installmentSummary.total
         : record.isPortalRegistration
         ? Number(record.data.requestedAmount ?? record.data.paidAmount ?? itemsAmount) || 0
@@ -685,6 +688,8 @@ async function openStudentProfile(studentKey) {
         ? Math.min(100, Math.round((installmentSummary.paid / installmentSummary.total) * 100))
         : 0;
       const invoiceKey = `${record.collection}:${record.id}`;
+      const invoiceNumber = record.data.num || record.data.invoiceNumber;
+      const displayedInvoiceNumber = invoiceNumber || records.length - recordIndex;
       const linkedBooklets = isRegistration
         ? getStudentLinkedBooklets(record, subscriptionDocs)
         : [];
@@ -714,7 +719,7 @@ async function openStudentProfile(studentKey) {
         date: isRegistration
           ? (record.data.registeredAt || record.data.createdAt || record.data.date)
           : record.data.date,
-        num: record.data.num || record.data.invoiceNumber || '-',
+        num: invoiceNumber || '-',
         payment: isRegistration
           ? (record.data.paymentMethod || record.data.payment || (isPaid ? 'نقدي' : 'غير مدفوع'))
           : record.data.payment,
@@ -724,8 +729,8 @@ async function openStudentProfile(studentKey) {
       return `<article class="student-profile-invoice">
         <div class="student-profile-invoice-head">
           <div class="student-profile-invoice-title">
-            <span class="student-invoice-number">#${escapeStudentHtml(record.data.num || record.data.invoiceNumber || records.length - recordIndex)}</span>
-            <div><strong>${escapeStudentHtml(record.subType || 'فاتورة')}</strong></div>
+            <span class="student-invoice-number">#${escapeStudentHtml(displayedInvoiceNumber)}</span>
+            <div><strong>${escapeStudentHtml(record.data.offer?.name || record.subType || 'فاتورة')}</strong></div>
           </div>
         </div>
         <div class="student-profile-invoice-details">
@@ -733,7 +738,18 @@ async function openStudentProfile(studentKey) {
           <div class="student-profile-invoice-meta"><i class="fas fa-user-check" aria-hidden="true"></i><span>سجّل الاشتراك: <strong>${escapeStudentHtml(creator)}</strong></span></div>
           <span class="student-payment-badge ${isPaid ? 'is-paid' : 'is-unpaid'}">${escapeStudentHtml(payment)}</span>
         </div>
-        <p class="student-profile-invoice-items"><i class="fas fa-book-open" aria-hidden="true"></i> ${escapeStudentHtml(itemNames || record.data.subscriptionFallback || 'لا توجد تفاصيل عناصر')}</p>
+        ${record.data.offer && record.items.length > 1 ? `<div class="student-profile-offer-components">${record.items.map((item, itemIndex) => `<div>
+          <small>${escapeStudentHtml(item.type === 'كورسات' ? 'اشتراك كورسات' : item.type === 'ملازم' ? 'اشتراك ملازم' : item.type || 'اشتراك')}</small>
+          <strong>${escapeStudentHtml(item.name || item.title || 'اشتراك')}</strong>
+          <span>مرتبط بالفاتورة رقم #${escapeStudentHtml(displayedInvoiceNumber)}</span>
+          <button type="button" class="student-profile-print-invoice" data-print-offer-component="${escapeStudentHtml(invoiceKey)}" data-component-index="${itemIndex}">
+            <i class="fas fa-print" aria-hidden="true"></i> طباعة هذا الاشتراك
+          </button>
+        </div>`).join('')}</div>` : record.data.offer ? `<div class="student-profile-offer-components"><div>
+          <small>${escapeStudentHtml(record.subType === 'كورسات' ? 'اشتراك كورسات' : record.subType === 'ملازم' ? 'اشتراك ملازم' : record.subType || 'اشتراك')}</small>
+          <strong>${escapeStudentHtml(itemNames || record.data.subscriptionFallback || 'اشتراك')}</strong>
+          <span>عرض ${escapeStudentHtml(record.data.offer.name)} · الفاتورة المرتبطة رقم #${escapeStudentHtml(record.data.linkedInvoiceNumber || displayedInvoiceNumber)}</span>
+        </div></div>` : `<p class="student-profile-invoice-items"><i class="fas fa-book-open" aria-hidden="true"></i> ${escapeStudentHtml(itemNames || record.data.subscriptionFallback || 'لا توجد تفاصيل عناصر')}</p>`}
         ${installmentSummary ? `<div class="student-profile-installment-summary">
           <div class="student-profile-installment-metric is-paid"><small>المدفوع</small><strong>${installmentSummary.paid.toFixed(2)} ج</strong></div>
           <div class="student-profile-installment-metric is-remaining"><small>المتبقي</small><strong>${installmentSummary.remaining.toFixed(2)} ج</strong></div>
@@ -754,7 +770,8 @@ async function openStudentProfile(studentKey) {
     let onlineCardsCount = 0;
     records.forEach((record, recordIndex) => {
       const sourceRef = `${record.collection}:${record.id}`;
-      const isNotesSubscription = ['ملازم', 'اشتراك ملازم', 'ملازم وكورسات'].includes(record.subType);
+      const isNotesSubscription = record.items.some(item => String(item.type || item.subType || '').includes('ملازم'))
+        || ['ملازم', 'اشتراك ملازم', 'ملازم وكورسات'].includes(record.subType);
       if (isNotesSubscription) {
         getStudentLinkedBooklets(record, subscriptionDocs).forEach(note => {
           if (note.delivered) deliveredBookletsCount += 1;
@@ -840,8 +857,10 @@ async function openStudentProfile(studentKey) {
       deliveryControlsByRecord[Number(index)].join('')
     );
 
-    const gradeOptions = grades.map(grade =>
-      `<option value="${escapeStudentHtml(grade)}" ${grade === (newest.grade || grades[0]) ? 'selected' : ''}>${escapeStudentHtml(grade)}</option>`
+    const cashierGrades = [...document.querySelectorAll('.grade-btn[data-grade]')].map(button => button.dataset.grade);
+    const latestGrade = normalizeStudentGrade(newest.grade || grades[0]);
+    const gradeOptions = cashierGrades.map(grade =>
+      `<option value="${escapeStudentHtml(grade)}" ${normalizeStudentGrade(grade) === latestGrade ? 'selected' : ''}>${escapeStudentHtml(grade)}</option>`
     ).join('');
     const initials = (newest.student || 'ط').trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('');
     const normalizedPhone = normalizeStudentPhone(newest.phone);
@@ -875,7 +894,7 @@ async function openStudentProfile(studentKey) {
         <select id="student-profile-grade" aria-label="اختر الفرقة للفاتورة الجديدة">
           <option value="">اختر الفرقة للفاتورة الجديدة</option>${gradeOptions}
         </select>
-        <button type="button" id="student-profile-new-invoice"><i class="fas fa-file-invoice" aria-hidden="true"></i> فاتورة جديدة</button>
+        <button type="button" id="student-profile-new-invoice"><i class="fas fa-file-invoice" aria-hidden="true"></i> إضافة اشتراك جديد</button>
       </div>
       <section class="student-profile-section">
         <div class="student-profile-section-heading"><div><span class="student-profile-kicker">BOOKLET DELIVERY</span><h3>استلام الملازم</h3></div><span class="student-section-count">${bookletDeliveryCards.length} ملزمة</span></div>
@@ -885,9 +904,104 @@ async function openStudentProfile(studentKey) {
         <div class="student-profile-section-heading"><div><span class="student-profile-kicker">STUDENT HISTORY</span><h3>سجل الاشتراكات والفواتير</h3></div><span class="student-section-count">${records.length} سجل</span></div>
         <div class="student-profile-invoices-list">${invoicesWithDeliveryControls || '<div class="student-profile-empty">لا توجد فواتير مسجلة.</div>'}</div>
       </section>`;
+    renderBookletActions();
   } catch (error) {
     console.error('تعذر تحميل ملف الطالب:', error);
     studentProfileContent.innerHTML = '<div class="student-profile-loading">تعذر تحميل ملف الطالب. تحقق من الاتصال والصلاحيات ثم حاول مرة أخرى.</div>';
+  }
+}
+
+import { planBookletDelivery } from './booklet-delivery.mjs';
+
+let bookletSavePending = false;
+const bookletInputs = () => [...studentProfileContent.querySelectorAll('.student-booklet-delivery-list input[data-delivery-key]')];
+const pendingBooklets = () => bookletInputs().filter(input => input.checked !== input.defaultChecked);
+const mayLeaveBooklets = () => !bookletSavePending && (!pendingBooklets().length || window.confirm('هل تريد تجاهل تغييرات تسليم الملازم غير المحفوظة؟'));
+
+function renderBookletActions() {
+  const list = studentProfileContent.querySelector('.student-booklet-delivery-list');
+  if (!list) return;
+  let controls = list.nextElementSibling;
+  if (!controls?.hasAttribute('data-booklet-controls')) {
+    controls = document.createElement('div');
+    controls.dataset.bookletControls = '';
+    controls.className = 'student-profile-actions';
+    controls.innerHTML = '<button type="button" data-booklets="all">تحديد الكل</button><button type="button" data-booklets="save">حفظ التغييرات</button><button type="button" data-booklets="undo">تراجع</button><span role="status"></span>';
+    list.after(controls);
+  }
+  const inputs = bookletInputs();
+  const dirty = pendingBooklets().length > 0;
+  const permissions = JSON.parse(localStorage.getItem('userPermissions') || '[]');
+  for (const input of inputs) {
+    input.disabled = bookletSavePending || (input.defaultChecked && !permissions.includes('undo_booklet_delivery'));
+  }
+  for (const button of controls.querySelectorAll('button')) {
+    button.disabled = bookletSavePending || (!dirty && button.dataset.booklets !== 'all');
+  }
+  controls.querySelector('[role=status]').textContent = 'المستلم ' + inputs.filter(input => input.checked).length + ' من ' + inputs.length + (dirty ? ' · تغييرات غير محفوظة' : '');
+}
+
+async function saveBooklets() {
+  const inputs = pendingBooklets();
+  if (!inputs.length || bookletSavePending) return;
+  const reversing = inputs.some(input => !input.checked);
+  const permissions = JSON.parse(localStorage.getItem('userPermissions') || '[]');
+  if (reversing && !permissions.includes('undo_booklet_delivery')) return;
+  const reason = reversing ? window.prompt('سبب إلغاء التسليم')?.trim() : '';
+  if (reversing && !reason) return;
+  const employee = auth.currentUser;
+  if (!employee) return showNotification('سجّل الدخول أولًا.', 'error');
+  const audit = { employeeId: employee.uid, employeeName: localStorage.getItem('currentUsername') || employee.email || employee.uid, date: Timestamp.now(), reason };
+  const groups = new Map();
+  for (const input of inputs) {
+    const target = studentProfileDeliveryTargets.get(input.dataset.deliveryKey);
+    const ref = doc(db, target.record.collection, target.record.id);
+    if (!groups.has(ref.path)) groups.set(ref.path, { ref, changes: [] });
+    groups.get(ref.path).changes.push({ target, before: input.defaultChecked, delivered: input.checked });
+  }
+  bookletSavePending = true;
+  renderBookletActions();
+  try {
+    await runTransaction(db, async transaction => {
+      const writes = [];
+      const movements = [];
+      const stock = new Map();
+      for (const { ref, changes } of groups.values()) {
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists()) throw new Error('الفاتورة غير موجودة.');
+        const plan = planBookletDelivery(snapshot.data(), changes, audit);
+        writes.push({ ref, updates: plan.updates });
+        for (const [id, delta] of plan.stock) stock.set(id, (stock.get(id) || 0) + delta);
+      }
+      for (const [id, delta] of stock) {
+        if (!delta) continue;
+        const ref = doc(db, 'subscriptions', id);
+        const snapshot = await transaction.get(ref);
+        if (!snapshot.exists()) throw new Error('سجل مخزون الملزمة غير موجود.');
+        const stockBefore = Number(snapshot.data().stock) || 0;
+        const stockAfter = stockBefore + delta;
+        writes.push({ ref, updates: { stock: stockAfter } });
+        movements.push({ subscriptionId: id, quantity: delta, stockBefore, stockAfter });
+      }
+      for (const { ref, updates } of writes) transaction.update(ref, updates);
+      for (const movement of movements) {
+        transaction.set(doc(collection(db, 'stockMovements')), {
+          ...movement, type: 'booklet_delivery', createdAt: audit.date, createdBy: audit.employeeName
+        });
+      }
+    });
+    studentLookupRecordsCache = null;
+    for (const input of inputs) {
+      input.defaultChecked = input.checked;
+      const label = input.closest('.student-booklet-delivery-card').querySelector('small');
+      label.textContent = label.textContent.replace(/^[^·]+/, input.checked ? 'تم الاستلام ' : 'لم يستلم ');
+    }
+    showNotification('تم حفظ تسليم الملازم.', 'success');
+  } catch (error) {
+    showNotification(error.message || 'تعذر الحفظ. حاول مرة أخرى.', 'error');
+  } finally {
+    bookletSavePending = false;
+    renderBookletActions();
   }
 }
 
@@ -1025,25 +1139,41 @@ studentLookupInput?.addEventListener('input', () => {
 
 studentLookupResults?.addEventListener('click', event => {
   const button = event.target.closest('.student-lookup-result');
-  if (button) openStudentProfile(button.dataset.studentKey);
+  if (button && (studentProfileModal.hidden || mayLeaveBooklets())) openStudentProfile(button.dataset.studentKey);
 });
 
 studentProfileModal?.addEventListener('click', event => {
-  if (event.target === studentProfileModal) studentProfileModal.hidden = true;
+  if (event.target === studentProfileModal && mayLeaveBooklets()) studentProfileModal.hidden = true;
+  const action = event.target.closest('[data-booklets]')?.dataset.booklets;
+  if (action === 'save') saveBooklets();
+  if (action === 'all' || action === 'undo') {
+    for (const input of bookletInputs()) input.checked = action === 'all' || input.defaultChecked;
+    renderBookletActions();
+  }
 });
 
 studentProfileModal?.addEventListener('change', event => {
   const checkbox = event.target.closest('input[data-delivery-key]');
-  if (checkbox) updateStudentBookletDelivery(checkbox);
+  if (!checkbox) return;
+  if (checkbox.closest('.student-booklet-delivery-list')) renderBookletActions();
+  else if (mayLeaveBooklets()) updateStudentBookletDelivery(checkbox);
+  else checkbox.checked = !checkbox.checked;
 });
 
 document.getElementById('close-student-profile')?.addEventListener('click', () => {
-  studentProfileModal.hidden = true;
+  if (mayLeaveBooklets()) studentProfileModal.hidden = true;
 });
 
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && studentProfileModal && !studentProfileModal.hidden) {
-    studentProfileModal.hidden = true;
+    if (mayLeaveBooklets()) studentProfileModal.hidden = true;
+  }
+});
+
+window.addEventListener('beforeunload', event => {
+  if (studentProfileModal && !studentProfileModal.hidden && (bookletSavePending || pendingBooklets().length)) {
+    event.preventDefault();
+    event.returnValue = '';
   }
 });
 
@@ -1068,6 +1198,25 @@ studentProfileContent?.addEventListener('click', event => {
     return;
   }
 
+  const componentPrintButton = event.target.closest('[data-print-offer-component]');
+  if (componentPrintButton) {
+    const invoice = studentProfileInvoiceTargets.get(componentPrintButton.dataset.printOfferComponent);
+    const itemIndex = Number(componentPrintButton.dataset.componentIndex);
+    const component = invoice?.items?.[itemIndex];
+    if (!invoice?.offer || !component) {
+      showNotification('تعذر فتح بيانات الاشتراك للطباعة.', 'error');
+      return;
+    }
+    window.lastSavedInvoice = {
+      ...invoice,
+      items: [component],
+      subType: component.type || invoice.subType,
+      offerComponent: { name: component.name || component.title || 'اشتراك', type: component.type || 'اشتراك' }
+    };
+    printInvoice();
+    return;
+  }
+
   const printButton = event.target.closest('[data-print-invoice]');
   if (printButton) {
     const invoice = studentProfileInvoiceTargets.get(printButton.dataset.printInvoice);
@@ -1080,7 +1229,7 @@ studentProfileContent?.addEventListener('click', event => {
     return;
   }
 
-  if (!event.target.closest('#student-profile-new-invoice')) return;
+  if (!event.target.closest('#student-profile-new-invoice') || !mayLeaveBooklets()) return;
   const grade = document.getElementById('student-profile-grade')?.value || '';
   if (!grade) {
     showNotification('اختر الفرقة أولاً لتجهيز الفاتورة', 'warning');
@@ -1103,10 +1252,15 @@ studentProfileContent?.addEventListener('click', event => {
   gradeButton.click();
   document.getElementById('student-name').value = studentName || '';
   document.getElementById('phone').value = studentPhone || '';
+  const studyTypeInput = document.getElementById('study-type');
+  const studentStudyType = studentProfileModal.dataset.studentStudyType;
+  if (studentStudyType) studyTypeInput.value = studentStudyType;
+  else studyTypeInput.selectedIndex = 0;
   updateInvoicePreview();
   studentProfileModal.hidden = true;
-  document.getElementById('invoice-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  document.getElementById('student-name')?.focus({ preventScroll: true });
+  const subscriptionChoices = document.getElementById('subs-section');
+  subscriptionChoices?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  subscriptionChoices?.querySelector('button[data-type]')?.focus({ preventScroll: true });
   showNotification('بيانات الطالب جاهزة. اختر العناصر وأكمل الفاتورة كالمعتاد.', 'info');
 });
 
@@ -1239,11 +1393,18 @@ function updateInvoicePreview() {
   const grade = selectedGrade;
   const studyType = document.getElementById('study-type')?.value || '';
   const vipBadge = isVipMode ? '<div style="margin:8px 0;display:inline-block;background:#ffb300;color:#1f2d3d;padding:6px 12px;border-radius:999px;font-weight:bold;">VIP</div>' : '';
-  const subType = selectedSubType;
+  const selectedOffer = getSelectedCashierOffer();
+  const subType = selectedOffer ? 'عروض' : selectedSubType;
   const payment = document.getElementById('payment-method')?.value || '';
   const notes = document.getElementById('notes')?.value || '';
   let items = [];
-  if (window.selectedItems && Array.isArray(window.selectedItems)) {
+  if (selectedOffer) {
+    const components = [selectedOffer.course.name, selectedOffer.booklet.name].map(escapeStudentHtml).join(' + ');
+    items = [{
+      name: escapeStudentHtml(selectedOffer.name) + ' (' + components + ')',
+      price: Number(selectedOffer.price) || 0
+    }];
+  } else if (window.selectedItems && Array.isArray(window.selectedItems)) {
     items = window.selectedItems;
   }
 
@@ -1376,6 +1537,168 @@ if (demoBtn) {
 
 // تعريف invoiceForm مرة واحدة فقط في الأعلى
 const invoiceForm = document.getElementById('invoice-form');
+const offerPanel = document.getElementById('cashier-offers');
+const offerList = document.getElementById('cashier-offer-list');
+const offerDetails = document.getElementById('cashier-offer-details');
+const offerPicker = document.getElementById('cashier-offer-picker');
+const offerHeading = document.getElementById('cashier-offer-heading');
+const offerButton = document.getElementById('show-cashier-offers');
+let cashierOffers = [];
+let selectedOfferId = '';
+let offerSaving = false;
+let offerRequestId;
+let offerRequestDetails;
+
+function closeCashierOffers() {
+  offerPanel.hidden = true;
+  offerButton.setAttribute('aria-expanded', 'false');
+  cashierOffers = [];
+  selectedOfferId = '';
+  offerList.replaceChildren();
+}
+
+function getSelectedCashierOffer() {
+  if (offerPanel.hidden || !selectedOfferId) return null;
+  return cashierOffers.find(item => item.id === selectedOfferId) || null;
+}
+
+document.querySelectorAll('.grade-btn, .sub-btn[data-type]').forEach(button => {
+  button.addEventListener('click', closeCashierOffers);
+});
+
+offerButton.addEventListener('click', async () => {
+  if (!selectedGrade || offerSaving || isVipMode) return;
+  const grade = selectedGrade;
+  document.getElementById('student-group').style.display = '';
+  document.getElementById('phone-group').style.display = '';
+  document.getElementById('sub-type').value = 'عروض';
+  document.querySelectorAll('.sub-btn[data-type].selected').forEach(button => button.classList.remove('selected'));
+  offerPanel.hidden = false;
+  offerButton.setAttribute('aria-expanded', 'true');
+  offerHeading.textContent = 'عروض الفرقة ' + grade;
+  offerPicker.hidden = true;
+  cashierOffers = [];
+  selectedOfferId = '';
+  offerList.replaceChildren();
+  offerDetails.textContent = 'جاري تحميل العروض…';
+  try {
+    const offers = await loadActiveOffers(grade);
+    if (offerPanel.hidden || grade !== selectedGrade) return;
+    cashierOffers = offers;
+    for (const offer of offers) {
+      const option = document.createElement('button');
+      option.type = 'button';
+      option.className = 'cashier-offer-option';
+      option.dataset.offerId = offer.id;
+      option.setAttribute('aria-pressed', 'false');
+      const name = document.createElement('strong');
+      name.textContent = offer.name;
+      const price = document.createElement('span');
+      price.className = 'cashier-offer-price';
+      price.textContent = Number(offer.price).toLocaleString('ar-EG') + ' ج';
+      const addLabel = document.createElement('span');
+      addLabel.className = 'cashier-offer-add-label';
+      addLabel.textContent = '＋ إضافة للفاتورة';
+      option.append(name, price, addLabel);
+      offerList.append(option);
+    }
+    offerPicker.hidden = !offers.length;
+    offerDetails.textContent = offers.length ? '' : 'مفيش عروض متاحة للفرقة دي حاليًا.';
+  } catch (error) {
+    console.error(error);
+    offerDetails.textContent = 'تعذر تحميل العروض.';
+  }
+});
+
+offerList.addEventListener('click', event => {
+  const option = event.target.closest('button[data-offer-id]');
+  if (!option || !offerList.contains(option) || offerSaving) return;
+  selectedOfferId = option.dataset.offerId;
+  offerList.querySelectorAll('button[data-offer-id]').forEach(button => {
+    const isSelected = button === option;
+    button.setAttribute('aria-pressed', String(isSelected));
+    button.querySelector('.cashier-offer-add-label').textContent =
+      isSelected ? '✓ تمت الإضافة' : '＋ إضافة للفاتورة';
+  });
+  offerRequestId = undefined;
+  selectedSubType = 'عروض';
+  document.getElementById('sub-type').value = 'عروض';
+  offerDetails.textContent = 'تمت إضافة العرض إلى الفاتورة. راجع المعاينة وأكمل بيانات الطالب.';
+  updateSelectedItemsBox();
+});
+
+async function submitCashierOffer() {
+  if (offerSaving) return;
+  const offer = cashierOffers.find(item => item.id === selectedOfferId);
+  const student = document.getElementById('student-name').value.trim();
+  const phone = document.getElementById('phone').value.trim();
+  const phoneKey = normalizeStudentPhone(phone);
+  const grade = selectedGrade;
+  const payment = document.getElementById('payment-method').value;
+  const studyType = document.getElementById('study-type').value;
+  if (!offer || !student || !phoneKey || !['انتظام', 'انتساب'].includes(studyType)) {
+    return showNotification('اختار العرض وأكمل بيانات الطالب وطريقة الدراسة.', 'error');
+  }
+  if (payment === 'تقسيط') return showNotification('اختار نقدي أو فودافون كاش لبيع العرض.', 'error');
+  offerSaving = true;
+  offerList.querySelectorAll('button[data-offer-id]').forEach(button => { button.disabled = true; });
+  const requestDetails = JSON.stringify([offer.id, offer.price, student, phone, grade, studyType, payment]);
+  if (offerRequestDetails !== requestDetails) offerRequestId = undefined;
+  offerRequestDetails = requestDetails;
+  offerRequestId ??= doc(collection(db, 'invoices')).id;
+  try {
+    const access = await fetchCurrentUserAccess();
+    if (access.type !== 'مدير' && !access.permissions.includes('create_subscriber_invoice')) throw new Error('إنشاء الفواتير يحتاج صلاحية.');
+    studentLookupRecordsCache = null;
+    const records = await loadStudentLookupRecords();
+    const components = [[offer.courseId, offer.course.name], [offer.bookletId, offer.booklet.name]];
+    const duplicateRecord = records.find(record => record.data.offerSaleId !== offerRequestId &&
+      record.id !== offerRequestId &&
+      (!record.isPortalRegistration || record.data.paymentStatus === 'paid') &&
+      normalizeStudentPhone(record.phone) === phoneKey &&
+      normalizeStudentText(record.grade) === normalizeStudentText(grade) &&
+      record.items.some(item => components.some(([id, name]) =>
+        (item.id || item.subscriptionId) === id || normalizeStudentText(item.name) === normalizeStudentText(name))));
+    if (duplicateRecord) {
+      const invoiceNumber = duplicateRecord.data.num || duplicateRecord.data.invoiceNumber || duplicateRecord.id;
+      const relatedComponents = duplicateRecord.data.offer
+        ? ` ضمن عرض ${duplicateRecord.data.offer.name || ''}؛ الكورس والملازم مرتبطان بالفاتورة رقم #${invoiceNumber}`
+        : ` برقم الفاتورة #${invoiceNumber}`;
+      throw new Error(`الطالب مشترك بالفعل في أحد مكونات العرض${relatedComponents}.`);
+    }
+    await fetchCurrentRecipient();
+    await fetchNextInvoiceNumber();
+    const { courseInvoice, bookletInvoice } = await saveOfferSale({
+      requestId: offerRequestId, invoiceNumber: nextInvoiceNumber, offer, student, phone, phoneKey, grade, studyType, payment,
+      recipient: currentRecipient || '-', employeeId: auth.currentUser?.uid
+    });
+    nextInvoiceNumber = Math.max(nextInvoiceNumber, Number(bookletInvoice.num) + 1);
+    window.lastSavedInvoice = courseInvoice;
+    studentLookupRecordsCache = null;
+    closeCashierOffers();
+    invoiceForm.reset();
+    offerRequestId = undefined;
+    selectedItems = [];
+    window.selectedItems = [];
+    itemsBySubType = {};
+    updateSelectedItemsBox();
+    updateInvoicePreview();
+    showNotification(`تم حفظ فاتورتي العرض: كورسات رقم ${courseInvoice.num}، وملازم رقم ${bookletInvoice.num}.`, 'success');
+    showConfirmDialog('هل تريد طباعة فاتورتي العرض الآن؟', () => {
+      window.lastSavedInvoice = courseInvoice;
+      printInvoice();
+      window.lastSavedInvoice = bookletInvoice;
+      printInvoice();
+    });
+  } catch (error) {
+    console.error(error);
+    showNotification(error.message || 'تعذر حفظ العرض.', 'error');
+  } finally {
+    offerSaving = false;
+    offerList.querySelectorAll('button[data-offer-id]').forEach(button => { button.disabled = false; });
+  }
+}
+
 if (invoiceForm) {
   if (isVipMode) {
     const vipFields = document.getElementById('vip-discount-fields');
@@ -1410,11 +1733,13 @@ if (invoiceForm) {
 
   invoiceForm.addEventListener('submit', async function (e) {
     e.preventDefault();
-    if (!validateForm()) return;
+    if (offerSaving) return;
     if (document.body.classList.contains('demo-mode')) {
       showNotification('الوضع التجريبي: لن يتم حفظ الفاتورة فعليًا', 'info', 2500);
       return;
     }
+    if (!offerPanel.hidden) return submitCashierOffer();
+    if (!validateForm()) return;
 
     // جمع جميع العناصر من جميع أنواع الاشتراك
     let allSelectedItems = [];
@@ -1604,18 +1929,24 @@ if (invoiceForm) {
             getDocs(query(collection(db, 'studentRegistrations'), where('phone', '==', phone)))
           ]);
           const requestedById = new Map(allSelectedItems.filter(item => item?.id).map(item => [item.id, item.name || item.id]));
-          const duplicateNames = new Set();
+          const duplicateItems = new Map();
           const checkExisting = snapshot => snapshot.docs.forEach(docSnapshot => {
             const existing = docSnapshot.data();
             const existingItems = existing.items || existing.selectedSubscriptions || existing.subscriptions || existing.selectedItems || [];
             existingItems.forEach(item => {
               const id = item?.id || item?.subscriptionId;
-              if (id && requestedById.has(id)) duplicateNames.add(requestedById.get(id));
+              if (id && requestedById.has(id) && !duplicateItems.has(id)) {
+                const invoiceNumber = existing.num || existing.invoiceNumber || docSnapshot.id;
+                const detail = existing.offer
+                  ? ` ضمن عرض ${existing.offer.name || ''}؛ الكورس والملازم مرتبطان بالفاتورة رقم #${invoiceNumber}`
+                  : ` برقم الفاتورة #${invoiceNumber}`;
+                duplicateItems.set(id, `${requestedById.get(id)}${detail}`);
+              }
             });
           });
           [invoiceMatches, vipMatches, portalMatches].forEach(checkExisting);
-          if (duplicateNames.size) {
-            throw new Error('الطالب مشترك بالفعل في: ' + [...duplicateNames].join('، ') + '. اختر اشتراكًا أو ملزمة مختلفة.');
+          if (duplicateItems.size) {
+            throw new Error('الطالب مشترك بالفعل في: ' + [...duplicateItems.values()].join('، ') + '. اختر اشتراكًا أو ملزمة مختلفة.');
           }
         }
       await runTransaction(db, async transaction => {
@@ -1719,6 +2050,15 @@ if (subTypeField) {
 function updateSelectedItemsBox() {
   const list = document.getElementById('selected-items-list');
   if (!list) return;
+
+  const offer = getSelectedCashierOffer();
+  if (offer) {
+    const line = document.createElement('div');
+    line.textContent = `${offer.name} (${offer.course.name} + ${offer.booklet.name}) — ${Number(offer.price).toLocaleString('ar-EG')} ج`;
+    list.replaceChildren(line);
+    updateInvoicePreview();
+    return;
+  }
 
   // جمع جميع العناصر من جميع أنواع الاشتراك
   let allSelectedItems = [];
@@ -1863,7 +2203,7 @@ bookletSubscriptionPriceInput?.addEventListener('input', () => {
   updateSelectedItemsBox();
 });
 
-[...document.querySelectorAll('.sub-btn')].forEach(btn => {
+[...document.querySelectorAll('.sub-btn[data-type]')].forEach(btn => {
   btn.addEventListener('click', async () => {
     selectedSubType = btn.dataset.type;
     document.getElementById('sub-type').value = selectedSubType;
@@ -2120,6 +2460,7 @@ function resetSelectedItemsBox() {
 // دالة الطباعة (تُستدعى فقط عند الضغط على زر الطباعة)
 async function printInvoice() {
   const inv = window.lastSavedInvoice || {};
+  const isOfferComponentPrint = Boolean(inv.offerComponent);
   let logoSrc = localStorage.getItem('centerLogo');
   if (!logoSrc || logoSrc === 'null' || logoSrc === 'undefined') {
     logoSrc = 'img/placeholder-logo.png';
@@ -2155,6 +2496,12 @@ async function printInvoice() {
   const centerWhatsAppUrl = normalizedCenterPhone ? `https://wa.me/${normalizedCenterPhone}` : '';
   const centerWhatsAppQr = centerWhatsAppUrl ? `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(centerWhatsAppUrl)}` : '';
 
+  const courseInvoiceNumber = inv.courseInvoiceNumber
+    || (inv.offerRole === 'course' ? inv.num : inv.linkedInvoiceNumber || '-');
+  const bookletInvoiceNumber = inv.bookletInvoiceNumber
+    || (inv.offerRole === 'booklet' ? inv.num : inv.linkedInvoiceNumber || '-');
+  const offerPaymentInvoiceNumber = inv.offerRole === 'booklet' ? courseInvoiceNumber : inv.num;
+
   // حساب الإجمالي
   const itemsTotal = (inv.items || []).reduce((sum, x) => sum + (parseFloat(x.price) || 0), 0);
   const isCustomBookletSubscription = inv.isCustomBookletSubscription === true || hasGeneratedBookletNote(inv.notes);
@@ -2174,7 +2521,7 @@ async function printInvoice() {
     assignedVipPrice += price;
     return { ...item, price };
   }) : (inv.items || []);
-  const total = isCustomBookletSubscription
+  const total = inv.offer ? Number(inv.offer.price) : isCustomBookletSubscription
     ? Number(inv.subscriptionAmount ?? itemsTotal)
     : inv.isVip ? vipOriginalTotal : itemsTotal;
 
@@ -2200,10 +2547,21 @@ async function printInvoice() {
 
   // بناء محتوى الفاتورة بتصميم محسّن
   let html = `
-    <div style='text-align:center;font-family:"Cairo", "Arabic Typesetting", sans-serif;direction:rtl;'>
+    <div class='invoice-print-content ${inv.offer ? 'offer-invoice-print' : ''}' style='text-align:center;font-family:"Cairo", "Arabic Typesetting", sans-serif;direction:rtl;'>
       <img src='${logoSrc}' alt='شعار السنتر' />
       ${inv.isVip ? `<div class='vip-print-badge'>VIP</div>` : ''}
+      ${inv.offer && !isOfferComponentPrint ? `<div class='offer-invoice-kind'>فاتورة اشتراك ${escapeStudentHtml(inv.subType === 'كورسات' ? 'كورسات' : 'ملازم')}</div>` : ''}
       <div class='invoice-num'>فاتورة رقم: ${inv.num || '-'}</div>
+      ${inv.offer ? (isOfferComponentPrint
+        ? `<div>إثبات اشتراك منفصل: ${escapeStudentHtml(inv.offerComponent.name)}</div><div>ضمن عرض ${escapeStudentHtml(inv.offer.name)} · الفاتورة الأصلية رقم #${escapeStudentHtml(inv.num)}</div>`
+        : `<section class='offer-print-summary'>
+            <span class='offer-print-label'>اشتراك ضمن العرض</span>
+            <strong class='offer-print-name'>${escapeStudentHtml(inv.offer.name)}</strong>
+            <div class='offer-print-invoice-links'>
+              <div class='${inv.offerRole === 'course' ? 'is-current' : ''}'><small>فاتورة الكورسات</small><strong>#${escapeStudentHtml(courseInvoiceNumber)}</strong></div>
+              <div class='${inv.offerRole === 'booklet' ? 'is-current' : ''}'><small>فاتورة الملازم</small><strong>#${escapeStudentHtml(bookletInvoiceNumber)}</strong></div>
+            </div>
+          </section>`) : ''}
       <table>
         ${!isIndividualInvoice ? `
         <tr>
@@ -2236,7 +2594,7 @@ async function printInvoice() {
         ${printableItems.map((item, idx) => `
         <tr ${idx % 2 === 0 ? "style='background:#f9f9f9;'" : ''}>
           <td>${item.name}</td>
-          ${isCustomBookletSubscription ? '' : `<td style='color:#388e3c;font-weight:bold;'>${item.price} ج</td>`}
+          ${isCustomBookletSubscription ? '' : `<td style='color:#388e3c;font-weight:bold;'>${inv.offer ? 'مشمول في العرض' : `${item.price} ج`}</td>`}
         </tr>
         `).join('')}
       </table>
@@ -2250,7 +2608,7 @@ async function printInvoice() {
       ` : ''}
       
       <div class='total-box' style='margin:1mm 0;padding:1.3mm;'>
-        الإجمالي: ${total.toFixed(2)} ج
+        ${inv.offer ? 'قيمة العرض الإجمالية: ' : isOfferComponentPrint ? 'إجمالي العرض - الفاتورة الأصلية: ' : 'الإجمالي: '}${total.toFixed(2)} ج
       </div>
       
       <table style='margin:1mm 0;'>
@@ -2324,6 +2682,15 @@ async function printInvoice() {
         td { padding: 0.5mm 0.7mm; border-bottom: 1px solid #222; line-height: 1.15; }
         td:first-child { text-align: right; font-weight: 900; width: 40%; }
         .invoice-num { font-size: 12.8px; font-weight: 900; color: #000; text-align: center; padding: 0.9mm; border: 1px solid #111; margin: 0.7mm 0; }
+        .offer-invoice-kind { margin: 0.8mm 0 0.4mm; color: #246078; font-size: 12px; font-weight: 800; }
+        .offer-print-summary { margin: 1mm 0; padding: 1.4mm; border: 1px solid #b9d1da; border-radius: 2mm; background: #f5fafc; text-align: center; line-height: 1.2; }
+        .offer-print-label { display: block; color: #557783; font-size: 8.5px; font-weight: 700; }
+        .offer-print-name { display: block; margin: 0.5mm 0 1mm; color: #163f50; font-size: 11px; font-weight: 800; }
+        .offer-print-invoice-links { display: grid; grid-template-columns: 1fr 1fr; gap: 1mm; }
+        .offer-print-invoice-links > div { display: flex; justify-content: space-between; align-items: center; gap: 1mm; padding: 1mm; border: 1px solid #d5e1e5; border-radius: 1mm; background: #fff; }
+        .offer-print-invoice-links > div.is-current { border-color: #347b91; background: #eaf4f7; }
+        .offer-print-invoice-links small { font-size: 8px; font-weight: 700; white-space: nowrap; }
+        .offer-print-invoice-links strong { font-size: 9px; font-weight: 800; white-space: nowrap; }
         .vip-print-badge { display: inline-block; margin: 0.8mm auto; padding: 1mm 4mm; border: 1px solid #f2c300; border-radius: 4px; background: repeating-linear-gradient(135deg, #fff4a3 0 2mm, #ffe16b 2mm 4mm); color: #d50000; font-size: 12px; font-weight: 900; }
         .total-box { background: #e8f5e9; border: 1px solid #1b5e20; padding: 2mm; margin: 2mm 0; text-align: center; font-weight: 900; font-size: 12px; color: #000; }
         .installment-box { background: #fff8e1; border: 1px solid #8d6e00; padding: 2mm; margin: 2mm 0; font-size: 11px; }
@@ -2367,6 +2734,17 @@ async function printInvoice() {
             letter-spacing: 0 !important;
           }
           .print-container .vip-print-badge { color: #d50000 !important; background: repeating-linear-gradient(135deg, #fff4a3 0 2mm, #ffe16b 2mm 4mm) !important; border: 1px solid #f2c300 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .print-container .offer-invoice-print,
+          .print-container .offer-invoice-print * { font-weight: 700 !important; }
+          .print-container .offer-invoice-print .invoice-num,
+          .print-container .offer-invoice-print .offer-invoice-kind,
+          .print-container .offer-invoice-print .offer-print-name,
+          .print-container .offer-invoice-print .offer-print-invoice-links strong,
+          .print-container .offer-invoice-print .total-box { font-weight: 800 !important; }
+          .print-container .offer-invoice-print .offer-print-summary,
+          .print-container .offer-invoice-print .offer-print-summary * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .print-container .offer-invoice-print .offer-print-summary { border: 1px solid #b9d1da !important; background: #f5fafc !important; }
+          .print-container .offer-invoice-print .offer-print-invoice-links > div.is-current { border: 1px solid #347b91 !important; background: #eaf4f7 !important; }
           .print-container {
             width: 72mm;
             padding: 1mm 1mm 0.6mm;

@@ -20,10 +20,10 @@ body {
 */
 
 .cashier-container {
-  margin-right: 220px;
+  margin-right: 223px;
   padding: 12px 20px 20px 20px;
   display: grid;
-  grid-template-columns: 2fr 1fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: 20px;
   margin-top: 0;
 }
@@ -500,6 +500,43 @@ body {
   flex: 0 0 14px;
   margin-top: 3px;
   color: #398198;
+}
+
+.student-profile-offer-components {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.student-profile-offer-components > div {
+  display: grid;
+  gap: 3px;
+  padding: 9px 10px;
+  border: 1px solid #dce9ed;
+  border-radius: 9px;
+  background: #f7fbfc;
+}
+
+.student-profile-offer-components small {
+  color: #398198;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.student-profile-offer-components strong {
+  color: #284b62;
+  font-size: 13px;
+}
+
+.student-profile-offer-components span {
+  color: #657b89;
+  font-size: 11px;
+}
+
+.student-profile-offer-components .student-profile-print-invoice {
+  justify-self: start;
+  margin-top: 3px;
 }
 
 .student-profile-invoice-footer {
@@ -1110,7 +1147,6 @@ body {
 
 @media (max-width: 1200px) {
   .cashier-container {
-    margin-right: 0 !important;
     padding: 16px 2vw 10px 2vw !important;
   }
   table th, table td {

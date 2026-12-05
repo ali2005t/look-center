@@ -347,7 +347,7 @@ async function loadReports() {
       if (period === 'all' && d.getFullYear() !== currentYear) return;
       const monthKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       monthlyTotals.set(monthKey, (monthlyTotals.get(monthKey) || 0) +
-        (inv.items || []).reduce((sum, item) => sum + (Number(item.price) || 0), 0));
+        invoiceCollectionAmount(inv));
     });
     const monthKeys = [...monthlyTotals.keys()].sort();
     const monthLabels = monthKeys.map(monthKey => {
@@ -432,10 +432,10 @@ async function loadReports() {
     const inv = docSnap.data();
     if (inv.isVip === true) return;
     if (!filterInvoiceByDate(inv, period, dateVal, monthVal, yearVal, startDateVal, endDateVal)) return;
-    allInvoices.push(inv);
+    allInvoices.push({ ...inv, _reportId: docSnap.id });
     invoiceCount++;
     if (inv.items && Array.isArray(inv.items)) {
-      totalIncome += (inv.items||[]).reduce((sum,x)=>sum+(+x.price||0),0);
+      totalIncome += invoiceCollectionAmount(inv);
     }
   });
   portalReportInvoices.forEach(inv => {
@@ -443,6 +443,41 @@ async function loadReports() {
     invoiceCount++;
     totalIncome += (inv.items || []).reduce((sum, item) => sum + (Number(item.price) || 0), 0);
   });
+  const offerInvoices = allInvoices.filter(invoice => invoice.offer);
+  const offerSaleKey = invoice => invoice.offerSaleId || invoice._reportId || invoice.id
+    || `${invoice.offer.id}:${invoice.phone || invoice.student}:${invoice.date}`;
+  const offerSales = new Map(offerInvoices.map(invoice => [
+    offerSaleKey(invoice),
+    invoice
+  ]));
+  const groups = new Map();
+  for (const invoice of offerInvoices) {
+    const { id, name } = invoice.offer;
+    const group = groups.get(id) || { name, count: 0, saleIds: new Set(), students: new Set(), collected: 0 };
+    const saleId = offerSaleKey(invoice);
+    if (!group.saleIds.has(saleId)) {
+      group.saleIds.add(saleId);
+      group.count++;
+    }
+    group.students.add(String(invoice.phone || invoice.student).replace(/\D/g, '') || invoice.student);
+    group.collected += invoiceCollectionAmount(invoice);
+    groups.set(id, group);
+  }
+  const directCourses = allInvoices.filter(invoice => !invoice.offer && invoice.subType === 'كورسات').length;
+  const directBooklets = allInvoices.filter(invoice => !invoice.offer && invoice.subType === 'ملازم').length;
+  const offerCollected = offerInvoices.reduce((sum, invoice) => sum + invoiceCollectionAmount(invoice), 0);
+  const offerSaleCount = offerSales.size;
+  const offerReport = document.getElementById('offer-report-summary');
+  offerReport.textContent = 'عمليات بيع العروض ' + offerSaleCount +
+    ' · تحصيل العروض ' + offerCollected.toFixed(2) + ' ج' +
+    ' · كورسات منفردة ' + directCourses + ' · ملازم منفردة ' + directBooklets +
+    ' · كورسات من العروض ' + offerSaleCount + ' · ملازم من العروض ' + offerSaleCount;
+  const breakdown = document.getElementById('offer-report-breakdown');
+  breakdown.replaceChildren(...Array.from(groups.values(), group => {
+    const row = document.createElement('li');
+    row.textContent = group.name + ' · ' + group.count + ' عملية عرض · ' + group.students.size + ' طالب · ' + group.collected.toFixed(2) + ' ج';
+    return row;
+  }));
   window.allInvoices = allInvoices;
   // تحديث الإحصائيات السريعة
   document.querySelector('.quick-stats .stat-box:nth-child(1) div').textContent = invoiceCount;
@@ -473,7 +508,7 @@ async function loadReports() {
         <tr>
           <td>${i+1}</td>
           <td>${inv.subType||'-'}</td>
-          <td>${(inv.items||[]).reduce((sum,x)=>sum+(+x.price||0),0)} ج</td>
+          <td>${invoiceCollectionAmount(inv)} ج</td>
           <td>${inv.date && inv.date.toDate ? inv.date.toDate().toLocaleDateString() : (inv.date || '-')}</td>
         </tr>
       `).join('');
@@ -491,7 +526,7 @@ async function loadReports() {
         else d = new Date(d);
         if (d.toLocaleDateString() === todayStr) {
           if (!profitsByRecipient[inv.recipient]) profitsByRecipient[inv.recipient] = 0;
-          profitsByRecipient[inv.recipient] += (inv.items||[]).reduce((sum,x)=>sum+(+x.price||0),0);
+          profitsByRecipient[inv.recipient] += invoiceCollectionAmount(inv);
         }
       });
       const profitEntries = Object.entries(profitsByRecipient);
@@ -530,7 +565,7 @@ async function loadReports() {
         if(selectedDate && dayStr !== selectedDate) return;
         const key = inv.recipient + '||' + dayStr;
         if (!profitsByRecipientDay[key]) profitsByRecipientDay[key] = { name: inv.recipient, day: dayStr, profit: 0 };
-        profitsByRecipientDay[key].profit += (inv.items||[]).reduce((sum,x)=>sum+(+x.price||0),0);
+        profitsByRecipientDay[key].profit += invoiceCollectionAmount(inv);
       });
       const profitEntries = Object.values(profitsByRecipientDay).sort((a,b)=>{
         // الأحدث أولاً
@@ -595,7 +630,7 @@ async function loadReports() {
       match = true;
     }
     if (match) {
-      profitsByRecipientPeriod[inv.recipient] = (profitsByRecipientPeriod[inv.recipient] || 0) + (inv.items||[]).reduce((sum,x)=>sum+(+x.price||0),0);
+      profitsByRecipientPeriod[inv.recipient] = (profitsByRecipientPeriod[inv.recipient] || 0) + invoiceCollectionAmount(inv);
     }
   });
   const profitEntriesPeriod = Object.entries(profitsByRecipientPeriod).sort((a,b)=>b[1]-a[1]);
@@ -751,7 +786,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // حساب عدد الفواتير والربح الكلي لكل مستخدم
     const summary = users.map(user => {
       const userInvoices = filteredInvoices.filter(inv => inv.recipient === user);
-      const totalProfit = userInvoices.reduce((sum, inv) => sum + (inv.items||[]).reduce((s,x)=>s+(+x.price||0),0), 0);
+      const totalProfit = userInvoices.reduce((sum, inv) => sum + invoiceCollectionAmount(inv), 0);
       return {
         name: user,
         count: userInvoices.length,
@@ -828,3 +863,4 @@ function renderLateStudentsTable() {
     </tr>
   `).join('');
 }
+import { invoiceCollectionAmount } from './offer-accounting.mjs';

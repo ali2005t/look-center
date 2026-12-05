@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#141414">
   <title>تسجيل بيانات الطالب</title>
-  <link rel="stylesheet" href="./portal.css?v=4">
+  <link rel="stylesheet" href="./portal.css?v=5">
 </head>
 <body>
   <main class="portal-shell">
@@ -37,9 +37,15 @@
           </select>
         </label>
         <fieldset class="portal-options">
-          <legend>اختر الاشتراك</legend>
+          <legend>اختر اشتراكًا أو عرضًا</legend>
           <div id="subscription-options" class="subscription-options">
             <p>اختر الفرقة أولًا لعرض الاشتراكات والأسعار.</p>
+          </div>
+          <div class="portal-offers-group">
+            <h2>أو اختر عرضًا</h2>
+            <div id="offer-options" class="subscription-options">
+              <p>اختر الفرقة أولًا لعرض العروض المتاحة.</p>
+            </div>
           </div>
           <strong class="portal-total">الإجمالي: <span id="selected-total">0</span> ج</strong>
         </fieldset>
@@ -54,6 +60,6 @@
       </div>
     </section>
   </main>
-  <script type="module" src="./portal.js?v=5"></script>
+  <script type="module" src="./portal.js?v=6"></script>
 </body>
 </html>

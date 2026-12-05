@@ -6,8 +6,11 @@ let teacherId = params.get('teacher');
 let teacherName = '';
 const gradeSelect = document.getElementById('student-grade');
 const optionsBox = document.getElementById('subscription-options');
+const offersBox = document.getElementById('offer-options');
 const totalBox = document.getElementById('selected-total');
 let availableSubscriptions = [];
+let availableOffers = [];
+let offerLoadError = false;
 const deviceTokenKey = 'vipPortalDeviceToken';
 const deviceToken = localStorage.getItem(deviceTokenKey) || crypto.randomUUID();
 localStorage.setItem(deviceTokenKey, deviceToken);
@@ -113,9 +116,19 @@ async function loadTeacher() {
 
     }
 
-    // Load subscriptions after verifying teacher
-    const subscriptionsSnapshot = await withTimeout(getDocs(collection(db, 'subscriptions')), 'تحميل الاشتراكات');
+    // Load subscriptions and active offers after verifying teacher
+    const [subscriptionsSnapshot, offersResult] = await Promise.all([
+      withTimeout(getDocs(collection(db, 'subscriptions')), 'تحميل الاشتراكات'),
+      withTimeout(getDocs(collection(db, 'offers')), 'تحميل العروض')
+        .then(snapshot => ({ snapshot }))
+        .catch(error => ({ error }))
+    ]);
     availableSubscriptions = subscriptionsSnapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+    offerLoadError = Boolean(offersResult.error);
+    availableOffers = offerLoadError
+      ? []
+      : offersResult.snapshot.docs.map(item => ({ id: item.id, ...item.data() }));
+    if (offerLoadError) console.error('تعذر تحميل عروض VIP:', offersResult.error);
     renderSubscriptionOptions();
     form.hidden = false;
   } catch (error) {
@@ -128,16 +141,86 @@ function renderSubscriptionOptions() {
   const grade = gradeSelect.value;
   const matching = availableSubscriptions.filter(item => item.grade === grade && item.published !== false && (item.type === 'ملازم' || item.type === 'كورسات'));
   optionsBox.innerHTML = matching.length ? matching.map(item => `<label class="subscription-option"><span><input type="checkbox" value="${item.id}"> ${item.name} (${item.type})</span><strong class="subscription-price">${Number(item.price || 0).toFixed(2)} ج</strong></label>`).join('') : '<p>لا توجد اشتراكات منشورة لهذه الفرقة حاليًا.</p>';
-  optionsBox.querySelectorAll('input').forEach(input => input.addEventListener('change', updateTotal));
+  optionsBox.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
+    if (input.checked) offersBox.querySelectorAll('input[type="radio"]').forEach(radio => { radio.checked = false; });
+    updateTotal();
+  }));
+
+  offersBox.replaceChildren();
+  if (!grade) {
+    offersBox.textContent = 'اختر الفرقة أولًا لعرض العروض المتاحة.';
+  } else if (offerLoadError) {
+    offersBox.textContent = 'تعذر تحميل العروض. يمكنك اختيار اشتراك عادي أو تحديث الصفحة.';
+  } else {
+    const offers = availableOffers.filter(item => item.grade === grade && item.active === true);
+    const validOffers = offers.filter(offer => {
+      const course = availableSubscriptions.find(item => item.id === offer.courseId);
+      const booklet = availableSubscriptions.find(item => item.id === offer.bookletId);
+      const originalPrice = Number(course?.price || 0) + Number(booklet?.price || 0);
+      return course && booklet && course.grade === grade && booklet.grade === grade
+        && course.type === 'كورسات' && booklet.type === 'ملازم'
+        && Number.isFinite(Number(offer.price)) && Number(offer.price) >= 0
+        && Number(offer.price) <= originalPrice;
+    });
+
+    if (!validOffers.length) {
+      offersBox.textContent = 'لا توجد عروض صالحة لهذه الفرقة حاليًا.';
+    } else {
+      validOffers.forEach(offer => {
+        const course = availableSubscriptions.find(item => item.id === offer.courseId);
+        const booklet = availableSubscriptions.find(item => item.id === offer.bookletId);
+        const originalPrice = Number(course.price || 0) + Number(booklet.price || 0);
+        const offerPrice = Number(offer.price || 0);
+        const label = document.createElement('label');
+        label.className = 'subscription-option offer-option';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'vip-offer';
+        radio.value = offer.id;
+        radio.addEventListener('change', () => {
+          if (radio.checked) optionsBox.querySelectorAll('input[type="checkbox"]').forEach(input => { input.checked = false; });
+          updateTotal();
+        });
+        const copy = document.createElement('span');
+        copy.className = 'offer-option-copy';
+        const name = document.createElement('strong');
+        name.textContent = offer.name || 'عرض اشتراك';
+        const components = document.createElement('small');
+        components.textContent = `${course.name} + ${booklet.name}`;
+        copy.append(name, components);
+
+        const price = document.createElement('span');
+        price.className = 'offer-option-price';
+        const amount = document.createElement('strong');
+        amount.textContent = `${offerPrice.toFixed(2)} ج`;
+        price.append(amount);
+        if (originalPrice > offerPrice) {
+          const original = document.createElement('del');
+          original.textContent = `${originalPrice.toFixed(2)} ج`;
+          const saving = document.createElement('small');
+          saving.textContent = `وفّر ${(originalPrice - offerPrice).toFixed(2)} ج`;
+          price.append(original, saving);
+        }
+        label.append(radio, copy, price);
+        offersBox.append(label);
+      });
+    }
+  }
   updateTotal();
 }
 
 gradeSelect.addEventListener('change', renderSubscriptionOptions);
 
 function updateTotal() {
+  const selectedOfferId = offersBox.querySelector('input[type="radio"]:checked')?.value;
+  const selectedOffer = availableOffers.find(item => item.id === selectedOfferId);
+  if (selectedOffer) {
+    totalBox.textContent = Number(selectedOffer.price || 0).toFixed(2);
+    return;
+  }
   const selected = [...optionsBox.querySelectorAll('input:checked')].map(input => input.value);
   const total = availableSubscriptions.filter(item => selected.includes(item.id)).reduce((sum, item) => sum + Number(item.price || 0), 0);
-    totalBox.textContent = total.toFixed(2);
+  totalBox.textContent = total.toFixed(2);
 }
 
 
@@ -155,11 +238,18 @@ form.addEventListener('submit', async (event) => {
 
 
     const selectedIds = [...optionsBox.querySelectorAll('input:checked')].map(input => input.value);
-    const selectedSubscriptions = availableSubscriptions
-      .filter(item => selectedIds.includes(item.id))
-      .map(item => ({ id: item.id, name: item.name, type: item.type, price: Number(item.price || 0) }));
+    const selectedOfferId = offersBox.querySelector('input[type="radio"]:checked')?.value;
+    const selectedOffer = availableOffers.find(item => item.id === selectedOfferId && item.active === true && item.grade === gradeSelect.value);
+    const selectedSubscriptions = selectedOffer
+      ? [selectedOffer.courseId, selectedOffer.bookletId]
+        .map(id => availableSubscriptions.find(item => item.id === id))
+        .filter(item => item && (item.type === 'ملازم' || item.type === 'كورسات'))
+        .map(item => ({ id: item.id, name: item.name, type: item.type, price: Number(item.price || 0) }))
+      : availableSubscriptions
+        .filter(item => selectedIds.includes(item.id))
+        .map(item => ({ id: item.id, name: item.name, type: item.type, price: Number(item.price || 0) }));
 
-    if (!selectedSubscriptions.length) {
+    if (!selectedSubscriptions.length || (selectedOffer && selectedSubscriptions.length !== 2)) {
       showError(portalMessages.chooseOne);
       submitButton.disabled = false;
       submitButton.textContent = originalSubmitText;
@@ -205,7 +295,16 @@ form.addEventListener('submit', async (event) => {
       studyType: document.getElementById('study-type').value,
       notes: document.getElementById('student-notes').value.trim(),
       selectedSubscriptions,
-      requestedAmount: selectedSubscriptions.reduce((sum, item) => sum + item.price, 0),
+      selectedOffer: selectedOffer ? {
+        id: selectedOffer.id,
+        name: selectedOffer.name,
+        price: Number(selectedOffer.price || 0),
+        courseId: selectedOffer.courseId,
+        bookletId: selectedOffer.bookletId
+      } : null,
+      requestedAmount: selectedOffer
+        ? Number(selectedOffer.price || 0)
+        : selectedSubscriptions.reduce((sum, item) => sum + item.price, 0),
       paymentStatus: 'pending',
       source: 'vip-portal',
       registeredAt: serverTimestamp(),

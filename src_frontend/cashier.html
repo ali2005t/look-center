@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>الكاشير</title>
   <link rel="stylesheet" href="css/main.css?v=sidebar-v5" />
-  <link rel="stylesheet" href="css/cashier.css?v=student-installment-payment-v1" />
-  <link rel="stylesheet" href="css/look-theme.css?v=look-v6" />
+  <link rel="stylesheet" href="css/cashier.css?v=sidebar-fit-v1" />
+  <link rel="stylesheet" href="css/look-theme.css?v=look-v9" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
 </head>
 
@@ -96,7 +96,7 @@
   </aside>
 
   <!-- المحتوى -->
-  <main class="cashier-container" style="margin-right:220px;">
+  <main class="cashier-container">
     <section class="student-lookup-panel" aria-labelledby="student-lookup-title">
       <div class="student-lookup-heading">
         <span class="student-lookup-icon"><i class="fas fa-search" aria-hidden="true"></i></span>
@@ -114,17 +114,26 @@
 
     <div class="cashier-top-group">
       <section class="grades-section">
-        <div class="grade-btn" data-grade="أولى">أولى</div>
-        <div class="grade-btn" data-grade="ثانية">ثانية</div>
-        <div class="grade-btn" data-grade="ثالثة">ثالثة</div>
-        <div class="grade-btn" data-grade="رابعة">رابعة</div>
+        <button type="button" class="grade-btn" data-grade="أولى">أولى</button>
+        <button type="button" class="grade-btn" data-grade="ثانية">ثانية</button>
+        <button type="button" class="grade-btn" data-grade="ثالثة">ثالثة</button>
+        <button type="button" class="grade-btn" data-grade="رابعة">رابعة</button>
       </section>
 
       <section class="subscriptions-section" id="subs-section" style="display:none;">
-        <div class="sub-btn" data-type="اشتراك كورسات">اشتراك كورسات</div>
-        <div class="sub-btn" data-type="اشتراك ملازم">اشتراك ملازم</div>
-        <div class="sub-btn" data-type="محاضرات فردية">محاضرات فردية</div>
-        <div class="sub-btn" data-type="ملازم فردية">ملازم فردية</div>
+        <button type="button" class="sub-btn" data-type="اشتراك كورسات"><i class="fa-solid fa-graduation-cap" aria-hidden="true"></i>اشتراك كورسات</button>
+        <button type="button" class="sub-btn" data-type="اشتراك ملازم"><i class="fa-solid fa-book-open" aria-hidden="true"></i>اشتراك ملازم</button>
+        <button type="button" class="sub-btn" data-type="محاضرات فردية"><i class="fa-solid fa-chalkboard-user" aria-hidden="true"></i>محاضرات فردية</button>
+        <button type="button" class="sub-btn" data-type="ملازم فردية"><i class="fa-solid fa-file-lines" aria-hidden="true"></i>ملازم فردية</button>
+        <button type="button" class="sub-btn" id="show-cashier-offers" aria-controls="cashier-offers" aria-expanded="false"><i class="fa-solid fa-tags" aria-hidden="true"></i>العروض</button>
+      </section>
+      <section id="cashier-offers" hidden>
+        <h2 id="cashier-offer-heading">العروض</h2>
+        <div id="cashier-offer-picker" class="cashier-offer-picker" hidden>
+          <p>اختار العرض لإضافته للفاتورة</p>
+          <div id="cashier-offer-list" role="group" aria-label="العروض المتاحة"></div>
+        </div>
+        <p id="cashier-offer-details" role="status"></p>
       </section>
       <div id="booklet-subscription-tools" class="booklet-subscription-tools" hidden>
         <button type="button" id="booklet-subscription-toggle" class="booklet-mode-toggle" aria-pressed="false">
@@ -295,7 +304,7 @@
   <script type="module" src="js/firebase.js"></script>
   <script type="module" src="js/header.js?v=permissions-v11"></script>
   <script src="js/mobile-dropdown-menu.js"></script>
-  <script type="module" src="js/cashier.js?v=vip-invoice-number-reuse-v1"></script>
+  <script type="module" src="js/cashier.js?v=student-new-subscription-v1"></script>
   <script>
     // معالج النقر على القائمة الجانبية - بسيط وفعال
     document.addEventListener('DOMContentLoaded', function () {

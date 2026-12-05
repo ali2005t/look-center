@@ -12,6 +12,7 @@
     "pack": "electron-packager . LOOK-CASHIER --platform=win32 --arch=ia32 --icon=ico/ico.ico --overwrite",
     "build:win10": "electron-builder --win --x64 --ia32 --config.directories.output=install/Windows10-MultiArch",
     "build:win7": "electron-builder --win --ia32 --config.directories.output=install/Windows7-Legacy",
+    "build:setup": "electron-builder --win --x64 --config.directories.output=install/Setup",
     "build:all": "npm run build:win10 && npm run build:win7"
   },
   "keywords": [],
@@ -27,7 +28,7 @@
   },
   "build": {
     "appId": "com.englol.lookcashier",
-    "productName": "ASAS look cashier POS",
+    "productName": "LOOK CASHIER",
     "copyright": "Copyright © 2025 ENG.LOL",
     "files": [
       "src_frontend/**/*",
@@ -42,10 +43,12 @@
     },
     "win": {
       "icon": "ico/ico.ico",
+      "signAndEditExecutable": false,
       "target": [
         "nsis"
       ]
     },
+    "artifactName": "LOOK-CASHIER-Setup-${version}.${ext}",
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,

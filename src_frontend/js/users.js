@@ -32,6 +32,8 @@ const allPages = [
 
 // صلاحيات العمليات الإضافية
 const operationPermissions = [
+  { key: 'manage_offers', label: 'إدارة العروض', category: 'عمليات' },
+  { key: 'undo_booklet_delivery', label: 'إلغاء تسليم ملزمة محفوظ', category: 'عمليات' },
   { key: 'add_booklet_stock', label: '📦 إضافة مخزون الملازم من لوحة التحكم', category: 'عمليات' },
   { key: 'delete_invoice', label: '🗑️ حذف الفواتير', category: 'عمليات' },
   { key: 'create_subscriber_invoice', label: '➕ إنشاء فواتير الطلاب المشتركين', category: 'عمليات' },

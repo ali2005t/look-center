@@ -248,7 +248,8 @@ async function saveAmount(button) {
       const invoiceUpdates = {
         student: item.studentName || '-', phone: item.phone || '', grade: item.grade || '-', studyType: item.studyType || '-',
         subType: [...new Set(invoiceItems.map(sub => sub.type).filter(Boolean))].join(' / ') || 'VIP',
-        items: invoiceItems, selectedSubscriptions, payment, paymentMethod,
+        items: invoiceItems, selectedSubscriptions, selectedOffer: item.selectedOffer || null,
+        offer: item.selectedOffer || null, payment, paymentMethod,
         paymentStatus: 'paid', paidAmount: paidNow, amountCollected: paidNow, installment,
         isVip: true, vipFinalPrice: invoiceAmount, vipSubscriptionPrice: invoiceAmount,
         vipOriginalPrice: Number(item.requestedAmount || 0),
@@ -327,7 +328,8 @@ async function approvePayment(button) {
     const invoiceData = {
       num: invoiceNumber, student: item.studentName || '-', phone: item.phone || '', grade: item.grade || '-', studyType: item.studyType || '-',
       subType: [...new Set(invoiceItems.map(sub => sub.type).filter(Boolean))].join(' / ') || 'VIP',
-      items: invoiceItems, selectedSubscriptions, payment: mode === 'installment' ? '\u062a\u0642\u0633\u064a\u0637' : paymentMethod, paymentMethod,
+      items: invoiceItems, selectedSubscriptions, selectedOffer: item.selectedOffer || null,
+      offer: item.selectedOffer || null, payment: mode === 'installment' ? '\u062a\u0642\u0633\u064a\u0637' : paymentMethod, paymentMethod,
       paymentStatus: 'paid', paidAmount: amount, amountCollected: amount,
       installment: mode === 'installment' ? { total: invoicePrice, paid: amount, remaining } : null,
       vipStockDeducted: false, isVip: true, vipIsFree: mode === 'free', vipPaymentMode: mode, vipFinalPrice: invoicePrice, vipSubscriptionPrice: invoicePrice,

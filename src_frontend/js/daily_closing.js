@@ -236,6 +236,7 @@ function sameDailyCalendarDate(left, right) {
 }
 
 function dailyInvoiceCollectedAmount(invoice) {
+  if (invoice.offer) return invoiceCollectionAmount(invoice);
   if (invoice.payment === 'تقسيط' || installmentPayments(invoice).length) return installmentInitialPaid(invoice);
   const recordedAmount = [invoice.amountCollected, invoice.paidAmount]
     .find(value => value !== undefined && value !== null && value !== '' && Number.isFinite(Number(value)));
@@ -493,7 +494,12 @@ async function loadDailyClosingData(dateFrom = null, dateTo = dateFrom) {
         });
         invoicesByUser[username].invoiceCount++;
         
-        // في فاتورة التقسيط نحسب المقدم فقط؛ كل قسط لاحق يتحسب بتاريخ تحصيله.
+        if (invoice.offer) {
+          const summary = invoicesByUser[username];
+          summary.totalAmount += (invoice.offerPayments || [])
+            .filter(payment => payment.payment !== 'فودافون كاش')
+            .reduce((sum, payment) => sum + Number(payment.amount || 0), 0);
+        } else // في فاتورة التقسيط نحسب المقدم فقط؛ كل قسط لاحق يتحسب بتاريخ تحصيله.
         if (!invoice.isVodafone) {
           if (invoice.payment === 'تقسيط' || installmentPayments(invoice).length) {
             invoicesByUser[username].totalAmount += installmentInitialPaid(invoice);
@@ -641,7 +647,7 @@ async function loadDailyClosingData(dateFrom = null, dateTo = dateFrom) {
 
     if (sessionsForDate.length === 0 && Object.keys(invoicesByUser).length === 0 && reportableUsers.length === 0) {
       const emptyRow = document.createElement("tr");
-      emptyRow.innerHTML = `<td colspan="8" style="text-align: center; color: #888;">لا توجد بيانات لعرضها</td>`;
+      emptyRow.innerHTML = `<td colspan="9" style="text-align: center; color: #888;">لا توجد بيانات لعرضها</td>`;
       tableBody.appendChild(emptyRow);
       updateDailySummaryFromInvoices(invoicesByUser, invoicesSnapshot);
       return;
@@ -740,6 +746,7 @@ async function loadDailyClosingData(dateFrom = null, dateTo = dateFrom) {
         <td>${userInvoices['ملازم'] || 0}</td>
         <td>${userInvoices['ملازم فردية'] || 0}</td>
         <td>${userInvoices['محاضرات فردية'] || 0}</td>
+        <td>${userInvoices['عروض'] || 0}</td>
         <td style="font-weight: bold; background-color: #e8f5e9;">${userInvoices.totalAmount.toFixed(2)} ج</td>
       `;
       tableBody.appendChild(row);
@@ -757,7 +764,7 @@ async function loadDailyClosingData(dateFrom = null, dateTo = dateFrom) {
     if (!isLatestRequest()) return;
     console.error("Error loading daily closing data:", error);
     const errorRow = document.createElement("tr");
-    errorRow.innerHTML = `<td colspan="8" style="text-align: center; color: red;">حدث خطأ أثناء تحميل البيانات</td>`;
+    errorRow.innerHTML = `<td colspan="9" style="text-align: center; color: red;">حدث خطأ أثناء تحميل البيانات</td>`;
     tableBody.appendChild(errorRow);
     updateDailySummary([]);
   }
@@ -1311,6 +1318,18 @@ async function showUserInvoices(username, dateFrom, dateTo = dateFrom) {
       animation: fadeIn 0.3s ease;
     `;
     
+    const totalsByType = new Map();
+    for (const invoice of userInvoices) {
+      if (invoice.isVodafone) continue;
+      const type = invoice.subType || 'غير محدد';
+      const current = totalsByType.get(type) || { count: 0, amount: 0 };
+      current.count++;
+      current.amount += dailyInvoiceCollectedAmount(invoice);
+      totalsByType.set(type, current);
+    }
+    const breakdown = [...totalsByType].map(([type, total]) =>
+      '<li>' + escapeDailyCell(type) + ' · ' + total.count + ' فاتورة · ' + total.amount.toFixed(2) + ' ج</li>'
+    ).join('');
     let invoicesHtml = `
       <div style="background: #fff; border-radius: 12px; max-width: 90%; max-height: 90vh; overflow: auto; box-shadow: 0 8px 32px rgba(0,0,0,0.2); padding: 24px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 2px solid #1976d2; padding-bottom: 12px;">
@@ -1327,6 +1346,7 @@ async function showUserInvoices(username, dateFrom, dateTo = dateFrom) {
           </button>
         </div>
         
+        <ul aria-label="التحصيل حسب نوع العملية">${breakdown}</ul>
         <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
           <thead>
             <tr style="background: #f5f5f5; border-bottom: 2px solid #ddd;">
@@ -1347,7 +1367,7 @@ async function showUserInvoices(username, dateFrom, dateTo = dateFrom) {
       `;
     } else {
       userInvoices.forEach(inv => {
-        const total = inv.items?.reduce((sum, item) => sum + (parseFloat(item.price) || 0), 0) || 0;
+        const total = dailyInvoiceCollectedAmount(inv);
         const time = inv.date.toLocaleTimeString('ar-EG');
         const isVodafone = inv.isVodafone ? '📱 ' : '';
         const vodafoneStyle = inv.isVodafone ? 'background-color: #ffebee; border-left: 4px solid #d32f2f;' : '';
@@ -1434,7 +1454,7 @@ window.printUserInvoices = function(username, dateFrom, dateTo = dateFrom) {
   `;
   
   window.lastUserInvoices.forEach(inv => {
-    const total = inv.items?.reduce((sum, item) => sum + (parseFloat(item.price) || 0), 0) || 0;
+    const total = dailyInvoiceCollectedAmount(inv);
     const time = inv.date.toLocaleTimeString('ar-EG');
     
     printContent += `
@@ -1651,14 +1671,7 @@ async function loadVodafoneInvoices(dateFrom = null, dateTo = dateFrom) {
       summaryRow.style.backgroundColor = '#d32f2f';
       
       // حساب إجمالي التكلفة لكل المستخدمين
-      let totalCostForAllUsers = 0;
-      vodafoneInvoices.forEach(invoice => {
-        if (invoice.items && Array.isArray(invoice.items)) {
-          invoice.items.forEach(item => {
-            totalCostForAllUsers += parseFloat(item.price) || 0;
-          });
-        }
-      });
+      const totalCostForAllUsers = vodafoneInvoices.reduce((sum, invoice) => sum + dailyInvoiceCollectedAmount(invoice), 0);
       
       summaryRow.innerHTML = `
         <td colspan="5" style="padding: 20px; text-align: center; border: 3px solid #b71c1c; font-weight: bold; color: white; font-size: 16px; background: linear-gradient(135deg, #d32f2f 0%, #c62828 100%); box-shadow: inset 0 2px 4px rgba(0,0,0,0.2);">
@@ -1706,14 +1719,7 @@ function printVodafoneInvoices(invoices, dateFrom = null, dateTo = dateFrom) {
   const periodLabel = from === to ? formatDate(from) : `${formatDate(from)} – ${formatDate(to)}`;
   
   // حساب إجمالي التكلفة
-  let totalCost = 0;
-  invoices.forEach(invoice => {
-    if (invoice.items && Array.isArray(invoice.items)) {
-      invoice.items.forEach(item => {
-        totalCost += parseFloat(item.price) || 0;
-      });
-    }
-  });
+  const totalCost = invoices.reduce((sum, invoice) => sum + dailyInvoiceCollectedAmount(invoice), 0);
   
   let printContent = `
     <html dir="rtl">
@@ -1760,7 +1766,7 @@ function printVodafoneInvoices(invoices, dateFrom = null, dateTo = dateFrom) {
   invoices.forEach(invoice => {
     const time = invoice.date.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
     const subTypeName = invoice.subType || '-';
-    const invoiceTotal = invoice.items?.reduce((sum, item) => sum + (parseFloat(item.price) || 0), 0) || 0;
+    const invoiceTotal = dailyInvoiceCollectedAmount(invoice);
     
     printContent += `
       <tr>
@@ -1807,7 +1813,7 @@ window.exportUserInvoices = function(username, date) {
   ];
   
   window.lastUserInvoices.forEach(inv => {
-    const total = inv.items?.reduce((sum, item) => sum + (parseFloat(item.price) || 0), 0) || 0;
+    const total = dailyInvoiceCollectedAmount(inv);
     const time = inv.date.toLocaleTimeString('ar-EG');
     const amount = inv.isVodafone ? '(لا تُحسب)' : total.toFixed(2);
     
@@ -1840,3 +1846,4 @@ window.exportUserInvoices = function(username, date) {
 }
 
 
+import { invoiceCollectionAmount } from './offer-accounting.mjs';

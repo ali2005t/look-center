@@ -25,9 +25,24 @@ button:hover { background:var(--cyan); }
 .subscription-option:has(input:checked) { border-color:var(--ink); background:var(--mint); }
 .subscription-option input { width:auto; }
 .subscription-price { font-weight:900; }
+.portal-offers-group { margin-top:18px; padding-top:14px; border-top:1px dashed #bbb; }
+.portal-offers-group h2 { margin:0 0 10px; font-size:16px; }
+.subscription-option.offer-option { align-items:flex-start; }
+.offer-option input { flex:0 0 auto; margin-top:5px; accent-color:#087354; }
+.offer-option-copy { display:grid; flex:1; gap:3px; min-width:0; }
+.offer-option-copy small { color:#555; font-size:12px; font-weight:500; overflow-wrap:anywhere; }
+.offer-option-price { display:grid; justify-items:end; gap:2px; white-space:nowrap; }
+.offer-option-price strong { color:#075a47; font-size:15px; }
+.offer-option-price del { color:#777; font-size:12px; font-weight:500; }
+.offer-option-price small { color:#17664d; font-size:11px; }
 .portal-total { display:block; margin-top:14px; padding-top:10px; border-top:2px solid var(--ink); }
 [hidden] { display:none !important; }
-@media (max-width:480px) { .portal-shell { padding:14px; } .portal-card { padding:24px 18px; } }
+@media (max-width:480px) {
+  .portal-shell { padding:14px; }
+  .portal-card { padding:24px 18px; }
+  .subscription-option.offer-option { display:grid; grid-template-columns:auto minmax(0, 1fr); }
+  .offer-option-price { grid-column:2; justify-items:start; }
+}
 
 /* QR code container styling */
 .qr-container {

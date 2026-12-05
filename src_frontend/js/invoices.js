@@ -15,6 +15,62 @@ let allInvoices = [];
 let filteredInvoices = [];
 let loadRequestId = 0;
 
+function normalizeOfferClaimPhone(value) {
+  let digits = String(value || '')
+    .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+    .replace(/[۰-۹]/g, digit => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+    .replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('20') && digits.length >= 12) digits = `0${digits.slice(-10)}`;
+  return digits;
+}
+
+async function deleteInvoiceRecord(targetCollection, id) {
+  if (targetCollection !== 'invoices') {
+    await deleteDoc(doc(db, targetCollection, id));
+    return;
+  }
+  const invoiceRef = doc(db, 'invoices', id);
+  await runTransaction(db, async transaction => {
+    const invoiceSnapshot = await transaction.get(invoiceRef);
+    if (!invoiceSnapshot.exists()) throw new Error('الفاتورة غير موجودة أو تم حذفها بالفعل.');
+    const invoice = invoiceSnapshot.data();
+    const saleId = invoice.offerSaleId || id;
+    const invoiceIds = [...new Set([
+      id,
+      invoice.courseInvoiceId,
+      invoice.bookletInvoiceId,
+      invoice.linkedInvoiceId
+    ].filter(Boolean))];
+    const relatedRefs = invoiceIds.filter(invoiceId => invoiceId !== id)
+      .map(invoiceId => doc(db, 'invoices', invoiceId));
+    const relatedSnapshots = [];
+    for (const relatedRef of relatedRefs) relatedSnapshots.push(await transaction.get(relatedRef));
+    const phoneKey = normalizeOfferClaimPhone(invoice.phone);
+    const componentIds = [...new Set([invoice, ...relatedSnapshots
+      .filter(snapshot => snapshot.exists() && snapshot.data().offerSaleId === saleId)
+      .map(snapshot => snapshot.data())]
+      .flatMap(record => (record.items || []).map(item => item?.id || item?.subscriptionId))
+      .filter(Boolean))];
+    const claimRefs = invoice.offer && phoneKey && invoice.grade
+      ? componentIds.map(componentId => doc(db, 'offerSubscriptionClaims',
+        [phoneKey, invoice.grade, componentId].map(encodeURIComponent).join(':')))
+      : [];
+    const claimSnapshots = [];
+    for (const claimRef of claimRefs) claimSnapshots.push(await transaction.get(claimRef));
+    transaction.delete(invoiceRef);
+    relatedSnapshots.forEach((snapshot, index) => {
+      if (snapshot.exists() && snapshot.data().offerSaleId === saleId) transaction.delete(relatedRefs[index]);
+    });
+    claimSnapshots.forEach((claimSnapshot, index) => {
+      const claim = claimSnapshot.data();
+      if (claimSnapshot.exists() && (claim.invoiceId === saleId || claim.invoiceIds?.some(invoiceId => invoiceIds.includes(invoiceId)))) {
+        transaction.delete(claimRefs[index]);
+      }
+    });
+  });
+}
+
 // متغير عالمي لاسم المستلم
 let currentRecipient = '-';
 let realtimeStarted = false;
@@ -140,6 +196,7 @@ function vipOriginalInvoiceDetails(invoice) {
 }
 
 function invoiceFinancialSummary(invoice) {
+  if (invoice.offer) return { total: Number(invoice.offer.price) || 0, paid: Number(invoice.amountCollected) || 0, remaining: 0 };
   if (invoice?.isPortalRegistration) {
     const total = portalSubscriptionAmount(invoice) || Number(invoice.requestedAmount || 0);
     const paid = portalCollectedAmount(invoice);
@@ -311,6 +368,15 @@ async function loadInvoices() {
     allInvoices.push({
       id: docSnap.id,
       sourceCollection: 'invoices',
+      offer: inv.offer || null,
+      offerSaleId: inv.offerSaleId || '',
+      offerRole: inv.offerRole || '',
+      linkedInvoiceId: inv.linkedInvoiceId || '',
+      linkedInvoiceNumber: inv.linkedInvoiceNumber || '',
+      courseInvoiceId: inv.courseInvoiceId || '',
+      courseInvoiceNumber: inv.courseInvoiceNumber,
+      bookletInvoiceId: inv.bookletInvoiceId || '',
+      bookletInvoiceNumber: inv.bookletInvoiceNumber,
       num: inv.num ?? num,
       isVip: inv.isVip === true,
       isCustomBookletSubscription: inv.isCustomBookletSubscription === true || hasGeneratedBookletNote(inv.notes),
@@ -437,6 +503,7 @@ async function loadInvoices() {
       sourceCollection: 'studentRegistrations',
       isPortalRegistration: true,
       num: invoiceNumber,
+      offer: registration.offer || null,
       student: registration.studentName || '-',
       phone: registration.phone || '-',
       subType: classifyPortalSubscriptions(visibleSubscriptions),
@@ -502,7 +569,7 @@ function renderInvoicesTable() {
     const itemsText = (inv.items && inv.items.length) ? inv.items.map(x => x.name).join('، ') : '-';
     const isNotesSubscription = inv.subType === 'ملازم' || inv.subType === 'اشتراك ملازم' || inv.subType === 'ملازم وكورسات';
     const portalItemsText = inv.isPortalRegistration && inv.selectedSubscriptions?.length
-      ? inv.selectedSubscriptions.map(item => item.name).filter(Boolean).join('، ')
+      ? `${inv.offer?.name ? `${inv.offer.name} — ` : ''}${inv.selectedSubscriptions.map(item => item.name).filter(Boolean).join('، ')}`
       : itemsText;
     // تحسين مظهر المستلم
     let recipientCell = `<span class="recipient-cell" style="display:inline-block;padding:4px 12px;border-radius:8px;background:linear-gradient(90deg,#e3f2fd 60%,#bbdefb 100%);color:#1976d2;font-weight:bold;font-size:1em;box-shadow:0 1px 4px #90caf922;">${inv.recipient && inv.recipient !== '-' ? inv.recipient : '<span style=\'color:#b3b3b3\'>غير محدد</span>'}</span>`;
@@ -540,7 +607,7 @@ function renderInvoicesTable() {
       <td>${inv.num}</td>
       <td>${inv.student}${inv.isVip ? ' <span class="vip-badge">VIP</span>' : ''}</td>
       <td>${phoneCell}</td>
-      <td class="items-cell">${portalItemsText || inv.subscriptionFallback || '-'}</td>
+      <td class="items-cell">${portalItemsText || inv.subscriptionFallback || '-'}${inv.offer && inv.linkedInvoiceNumber ? ` · مرتبط بالفاتورة #${inv.linkedInvoiceNumber}` : ''}</td>
       <td class="type-cell">${inv.subType}</td>
       <td>${inv.grade}</td>
       <td class="amount-cell">${invoicePaidAmountMarkup(inv)}</td>
@@ -561,7 +628,7 @@ function renderInvoicesTable() {
     invoiceCardsContainer.innerHTML = filteredInvoices.map(inv => {
       const financialSummary = invoiceFinancialSummary(inv);
       const itemsText = inv.isPortalRegistration && inv.selectedSubscriptions?.length
-        ? inv.selectedSubscriptions.map(item => item.name).filter(Boolean).join('، ')
+        ? `${inv.offer?.name ? `${inv.offer.name} — ` : ''}${inv.selectedSubscriptions.map(item => item.name).filter(Boolean).join('، ')}`
         : (inv.items || []).map(item => item.name || item.title).filter(Boolean).join('، ');
       const paymentLabel = inv.isPortalRegistration
         ? (isPortalInstallment(inv) ? 'تقسيط' : inv.paymentStatus === 'paid' ? 'تم الدفع' : 'لم يدفع')
@@ -584,7 +651,7 @@ function renderInvoicesTable() {
         <div class="invoice-card-head"><span>فاتورة #${escapeInvoiceHtml(inv.num)}</span><span>${escapeInvoiceHtml(inv.subType || 'فاتورة')}</span></div>
         <div class="invoice-card-body">
           <h3>${escapeInvoiceHtml(inv.student || '-')}</h3>
-          <p class="invoice-card-items">${escapeInvoiceHtml(itemsText || inv.subscriptionFallback || 'لا توجد تفاصيل عناصر')}</p>
+          <p class="invoice-card-items">${escapeInvoiceHtml(itemsText || inv.subscriptionFallback || 'لا توجد تفاصيل عناصر')}${inv.offer && inv.linkedInvoiceNumber ? ` · مرتبط بالفاتورة #${escapeInvoiceHtml(inv.linkedInvoiceNumber)}` : ''}</p>
           <div class="invoice-card-meta">
             <div><small>الفرقة</small><strong>${escapeInvoiceHtml(inv.grade || '-')}</strong></div>
             <div><small>النظام</small><strong>${escapeInvoiceHtml(inv.studyType || '-')}</strong></div>
@@ -628,6 +695,10 @@ function renderInvoicesTable() {
       const id = btn.getAttribute('data-id');
       const invoice = allInvoices.find(item => item.id === id);
       const targetCollection = invoice?.isVipRegistration ? 'vipRegistrations' : invoice?.isPortalRegistration ? 'studentRegistrations' : 'invoices';
+      const deleteTitle = invoice?.offer ? 'حذف فاتورة العرض نهائيًا؟' : 'هل أنت متأكد من حذف الفاتورة نهائيًا؟';
+      const deleteDetails = invoice?.offer
+        ? 'سيُحذف فاتورتا الكورسات والملازم معًا، وسيُرفع منع تكرار مكوّنات العرض حتى يمكن تسجيلها مرة أخرى.'
+        : '';
       // نافذة تأكيد عصرية بنفس هوية الإشعارات
       const old = document.getElementById('custom-confirm');
       if (old) old.remove();
@@ -645,7 +716,8 @@ function renderInvoicesTable() {
       overlay.style.zIndex = '10000';
       overlay.innerHTML = `
         <div style="background:#fff;padding:32px 28px 22px 28px;border-radius:16px;box-shadow:0 4px 32px #1976d244,0 1px 8px #90caf922;min-width:280px;max-width:90vw;text-align:center;">
-          <div style="font-size:20px;font-weight:bold;color:#1976d2;margin-bottom:18px;">هل أنت متأكد من حذف الفاتورة نهائيًا؟</div>
+          <div style="font-size:20px;font-weight:bold;color:#1976d2;margin-bottom:18px;">${deleteTitle}</div>
+          ${deleteDetails ? `<div style="margin-bottom:18px;color:#8a4b08;">${deleteDetails}</div>` : ''}
           <div style="display:flex;gap:18px;justify-content:center;">
             <button id="confirm-delete" style="background:#e53935;color:#fff;padding:10px 32px;border:none;border-radius:8px;font-size:17px;font-weight:bold;cursor:pointer;">حذف</button>
             <button id="cancel-delete" style="background:#1976d2;color:#fff;padding:10px 28px;border:none;border-radius:8px;font-size:17px;font-weight:bold;cursor:pointer;">إلغاء</button>
@@ -656,7 +728,7 @@ function renderInvoicesTable() {
       document.getElementById('confirm-delete').onclick = async () => {
         overlay.remove();
         try {
-          await deleteDoc(doc(db, targetCollection, id));
+          await deleteInvoiceRecord(targetCollection, id);
           if (targetCollection === 'studentRegistrations') {
             const paymentSnapshot = await getDocs(query(collection(db, 'studentPortalPayments'), where('registrationId', '==', id)));
             await Promise.all(paymentSnapshot.docs.map(paymentDoc => deleteDoc(doc(db, 'studentPortalPayments', paymentDoc.id))));
@@ -908,9 +980,9 @@ async function showInvoiceModal(id, isPortalRegistration = false, isVipRegistrat
   const vipOriginalDetails = inv.isVip ? vipOriginalInvoiceDetails(inv) : null;
   const invoiceDisplayItems = vipOriginalDetails?.items || inv.items || [];
   const invoiceItemsTotal = invoiceDisplayItems.reduce((sum, item) => sum + (Number(item.price) || 0), 0);
-  const invoiceTotal = inv.isVip
+  const invoiceTotal = inv.offer?.price ?? (inv.isVip
     ? vipOriginalDetails.total
-    : inv.isCustomBookletSubscription ? Number(inv.subscriptionAmount ?? invoiceItemsTotal) : invoiceItemsTotal;
+    : inv.isCustomBookletSubscription ? Number(inv.subscriptionAmount ?? invoiceItemsTotal) : invoiceItemsTotal);
   // مربعات استلام الملازم في اشتراك ملازم
   let notesDeliveryBoxes = '';
   // استخدم allNotesList مباشرة للعداد والعرض
@@ -1417,6 +1489,7 @@ async function showInvoiceModal(id, isPortalRegistration = false, isVipRegistrat
   };
   // حفظ التعديلات
   document.getElementById('save-invoice-edit').onclick = async () => {
+    if (inv.offer) return showNotification('تعديل فاتورة عرض يحتاج إجراء مالي معتمد.', 'error');
     try {
       const editContainer = document.getElementById('edit-fields-container');
       if (!editContainer) {
@@ -1730,7 +1803,7 @@ window.deleteInvoice = async (id, isPortalRegistration = false) => {
   document.getElementById('cancel-delete-invoice').onclick = () => confirmModal.remove();
   document.getElementById('confirm-delete-invoice').onclick = async () => {
     try {
-      await deleteDoc(doc(db, targetCollection, id));
+      await deleteInvoiceRecord(targetCollection, id);
       window.showNotification('<span style="font-size:1.15em;font-weight:bold;">تم حذف الفاتورة بنجاح</span>', 'success', 2500);
       loadInvoices();
     } catch (e) {

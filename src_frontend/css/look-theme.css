@@ -39,9 +39,17 @@ body {
 }
 
 .sidebar {
+  bottom: 0;
+  height: auto;
+  max-height: none;
+  overscroll-behavior-y: contain;
   border-left: 3px solid var(--look-ink) !important;
   background: var(--look-panel) !important;
   transition: transform 260ms ease, box-shadow 260ms ease;
+}
+
+.sidebar > ul {
+  flex-shrink: 0;
 }
 
 .main-header .mobile-menu-btn {
@@ -93,10 +101,11 @@ body.sidebar-collapsed .daily-closing-content {
   .sidebar.is-open {
     display: flex !important;
     right: 0;
+    left: auto;
     transform: translateX(0);
     width: min(290px, 82vw);
-    height: calc(100vh - 68px);
-    max-height: calc(100vh - 68px);
+    height: auto;
+    max-height: none;
     top: 68px !important;
     bottom: 0;
     z-index: 300;
@@ -206,6 +215,197 @@ button:hover,
 .sub-btn.selected {
   background: var(--look-cyan) !important;
   color: var(--look-ink) !important;
+}
+
+.cashier-top-group .grades-section,
+.cashier-top-group #subs-section {
+  box-sizing: border-box;
+  width: min(100%, 710px);
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.cashier-top-group .grade-btn,
+.cashier-top-group .sub-btn {
+  box-sizing: border-box;
+  height: auto;
+  margin: 0;
+  font-family: inherit;
+  line-height: 1.35;
+  border-width: 1.5px !important;
+  border-radius: 10px !important;
+  box-shadow: 2px 2px 0 var(--look-ink) !important;
+}
+
+.cashier-top-group .grade-btn {
+  width: clamp(58px, 13vw, 96px);
+  min-height: 38px;
+  padding: 7px 9px;
+  background: var(--look-panel) !important;
+  font-size: 14px;
+}
+
+.cashier-top-group .sub-btn {
+  flex: 1 1 112px;
+  max-width: 142px;
+  min-height: 62px;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px;
+  font-size: 13px;
+}
+
+.cashier-top-group .sub-btn i {
+  font-size: 16px;
+}
+
+.cashier-top-group #show-cashier-offers {
+  background: var(--look-amber) !important;
+}
+
+.cashier-top-group .grade-btn:hover,
+.cashier-top-group .grade-btn.selected,
+.cashier-top-group .sub-btn:hover,
+.cashier-top-group .sub-btn.selected,
+.cashier-top-group #show-cashier-offers[aria-expanded="true"] {
+  background: var(--look-cyan) !important;
+}
+
+.cashier-top-group :is(.grade-btn, .sub-btn, select):focus-visible {
+  outline: 2px solid var(--look-ink);
+  outline-offset: 3px;
+}
+
+.cashier-top-group #cashier-offer-list button:focus-visible {
+  outline: 2px solid var(--look-ink);
+  outline-offset: 3px;
+}
+
+#cashier-offers {
+  box-sizing: border-box;
+  width: min(100%, 710px);
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--look-ink);
+  border-inline-start: 4px solid var(--look-mint);
+  border-radius: 10px;
+  background: var(--look-panel);
+  color: var(--look-ink);
+}
+
+#cashier-offers [hidden] {
+  display: none;
+}
+
+#cashier-offers h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.cashier-offer-picker {
+  margin-top: 12px;
+}
+
+.cashier-offer-picker > p {
+  margin: 0 0 9px;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+#cashier-offer-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 10px;
+}
+
+#cashier-offer-list button {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  min-height: 66px;
+  padding: 11px 13px;
+  border: 1px solid var(--look-ink) !important;
+  border-radius: 10px !important;
+  background: #fff !important;
+  color: var(--look-ink) !important;
+  box-shadow: 2px 2px 0 var(--look-ink) !important;
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+#cashier-offer-list button:hover,
+#cashier-offer-list button[aria-pressed="true"] {
+  background: var(--look-cyan) !important;
+  transform: translateY(-1px);
+  box-shadow: 3px 3px 0 var(--look-ink) !important;
+}
+
+#cashier-offer-list button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+#cashier-offer-list button strong {
+  overflow-wrap: anywhere;
+}
+
+#cashier-offer-list button span {
+  font-size: 13px;
+  font-weight: 900;
+}
+
+#cashier-offer-list button .cashier-offer-price {
+  color: #17664d;
+}
+
+#cashier-offer-list button .cashier-offer-add-label {
+  justify-self: start;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: var(--look-amber);
+  color: var(--look-ink);
+}
+
+#cashier-offer-list button[aria-pressed="true"] .cashier-offer-add-label {
+  background: #dff3e7;
+  color: #145b3e;
+}
+
+#cashier-offer-details {
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+
+#cashier-offer-details:empty {
+  margin: 0;
+}
+
+#cashier-offer-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+#cashier-offer-summary > div {
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.16);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+#cashier-offer-summary dt {
+  font-size: 12px;
+}
+
+#cashier-offer-summary dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 800;
 }
 
 form,

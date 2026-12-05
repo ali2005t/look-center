@@ -89,14 +89,26 @@ function updateAddLinkedParentField() {
   const grade = document.getElementById('grade');
   const group = document.getElementById('linked-subscription-group');
   const select = document.getElementById('linked-subscription');
-  const orderGroup = document.getElementById('booklet-order-field');
-  const orderInput = document.getElementById('booklet-order');
   const isIndividualNote = type?.value === 'ملازم فردية';
   if (group) group.style.display = isIndividualNote ? '' : 'none';
-  if (orderGroup) orderGroup.hidden = !isIndividualNote;
-  if (orderInput) orderInput.required = isIndividualNote;
   updateLinkedParentOptions(select, grade?.value || '', select ? select.value : '');
+  updateAddBookletOrder();
 }
+
+function updateAddBookletOrder() {
+  const orderGroup = document.getElementById('booklet-order-field');
+  const orderInput = document.getElementById('booklet-order');
+  const hasLinks = Boolean(document.querySelector('#linked-subscriptions-checklist .add-linked-sub-cb:checked') ||
+    document.getElementById('linked-subscription')?.value);
+  const needsOrder = document.getElementById('type')?.value === 'ملازم فردية' && hasLinks;
+  if (orderGroup) orderGroup.hidden = !needsOrder;
+  if (orderInput) {
+    orderInput.required = needsOrder;
+    orderInput.disabled = !needsOrder;
+  }
+}
+
+document.getElementById('linked-subscription-group')?.addEventListener('change', updateAddBookletOrder);
 
 // Notify html/daily_closing.html about updates
 async function notifyDailyClosing() {
@@ -301,17 +313,13 @@ document.getElementById("add-subscription-form").addEventListener("submit", asyn
     const fallbackSub = document.getElementById("linked-subscription")?.value || "";
     const linkedSubs = checkedSubs.length ? checkedSubs : (fallbackSub ? [fallbackSub] : []);
 
-    if (!linkedSubs.length) {
-      window.showNotification('اختر على الأقل باقة اشتراك واحدة مرتبطة بهذه الملزمة', 'error');
-      return;
-    }
-    if (!Number.isInteger(sortOrder) || sortOrder < 1) {
+    if (linkedSubs.length && (!Number.isInteger(sortOrder) || sortOrder < 1)) {
       window.showNotification('أدخل ترتيبًا صحيحًا للملزمة يبدأ من 1', 'error');
       return;
     }
     subData.linkedSubscriptions = linkedSubs;
     subData.linkedSubscription = linkedSubs.join(', ');
-    subData.sortOrder = sortOrder;
+    subData.sortOrder = linkedSubs.length ? sortOrder : null;
     subData.sortOrders = {};
     linkedSubs.forEach(p => { subData.sortOrders[p] = sortOrder; });
   }
@@ -359,8 +367,45 @@ document.getElementById("add-subscription-form").addEventListener("submit", asyn
 });
 
 // تحميل الاشتراكات
+function renderIndividualBookletGroup(grade, notes, expanded) {
+  const group = document.createElement('details');
+  group.className = 'individual-booklet-group';
+  group.dataset.bookletGrade = grade;
+  group.open = expanded;
+  group.innerHTML = '<summary><span></span><small></small></summary><ul class="individual-booklet-list"></ul>';
+  group.querySelector('summary span').textContent = 'ملازم فردية · ' + grade;
+  group.querySelector('summary small').textContent = notes.length + ' ملزمة';
+  const list = group.querySelector('ul');
+  const currency = new Intl.NumberFormat('ar-EG', { maximumFractionDigits: 2 });
+  for (const note of notes) {
+    const row = document.createElement('li');
+    row.innerHTML =
+      '<div class="individual-booklet-name"><strong></strong><small></small></div>' +
+      '<div class="individual-booklet-metrics"><span class="individual-booklet-price"></span>' +
+      '<span class="individual-booklet-stock"></span><span class="individual-booklet-status"></span></div>' +
+      '<button type="button" class="subscription-row-action"><i class="fa-solid fa-pen" aria-hidden="true"></i> تعديل</button>';
+    row.querySelector('strong').textContent = note.name;
+    const parents = getNoteLinkedSubscriptions(note);
+    row.querySelector('small').textContent = parents.length ? 'تابعة لـ ' + parents.join('، ') : 'ملزمة مستقلة';
+    row.querySelector('.individual-booklet-price').textContent = currency.format(Number(note.price) || 0) + ' ج';
+    const stock = Number(note.stock) || 0;
+    row.querySelector('.individual-booklet-stock').textContent = 'المخزون ' + currency.format(stock);
+    row.querySelector('.individual-booklet-stock').classList.toggle('is-low', stock <= 0);
+    const status = row.querySelector('.individual-booklet-status');
+    status.textContent = note.published === true ? 'ظاهرة في الكاشير' : 'مخفية';
+    status.classList.toggle('is-published', note.published === true);
+    const button = row.querySelector('button');
+    button.setAttribute('aria-label', 'تعديل ' + note.name);
+    button.addEventListener('click', () => window.editSubscription(note.id));
+    list.append(row);
+  }
+  return group;
+}
+
 async function loadSubscriptions() {
   const tbody = document.getElementById("subscriptions-table-body");
+  const expandedBookletGrades = new Set([...tbody.querySelectorAll('.individual-booklet-group[open]')]
+    .map(group => group.dataset.bookletGrade));
   tbody.innerHTML = "";
   const snapshot = await getDocs(collection(db, "subscriptions"));
   subscriptionRecords = snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
@@ -418,22 +463,22 @@ async function loadSubscriptions() {
       : '-';
     tr.innerHTML = `
       <td class="drag-handle" title="اسحب لترتيب الصف">☰</td>
-      <td>${sub.name}</td>
-      <td>${sub.type}</td>
+      <td class="subscription-name">${sub.name}</td>
+      <td><span class="subscription-type-label">${sub.type}</span></td>
       <td style="max-width:220px;font-size:13px;">${getNoteLinkedSubscriptions(sub).join('، ') || sub.linkedSubscription || '-'}</td>
       <td>${sub.grade}</td>
-      <td>${sub.price} ج</td>
+      <td class="subscription-price">${sub.price} <span>ج</span></td>
       <td>${['ملازم', 'ملازم فردية'].includes(sub.type) ? (sub.stock || 0) : '—'}</td>
       <td style="text-align:center;">${sub.onlineCardsCount > 0 ? `<span style="background:#e3f2fd;color:#1976d2;font-weight:bold;padding:2px 10px;border-radius:8px;">🃏 ${sub.onlineCardsCount}</span>` : '<span style="color:#bbb;">—</span>'}</td>
       <td>
         <label class="toggle-switch">
-          <input type="checkbox" class="toggle-publish-checkbox" data-id="${sub.id}" ${sub.published === true ? 'checked' : ''} />
+          <input type="checkbox" class="toggle-publish-checkbox" aria-label="نشر الاشتراك" data-id="${sub.id}" ${sub.published === true ? 'checked' : ''} />
           <span class="toggle-slider"></span>
         </label>
       </td>
       <td>${contentsCell}</td>
-        <td><button onclick="editSubscription('${sub.id}')" style="background:#1976d2;color:#fff;border:none;border-radius:6px;padding:4px 14px;font-weight:bold;cursor:pointer;">تعديل</button></td>
-        <td><button onclick="deleteSubscription('${sub.id}')" style="background:#e53935;color:#fff;border:none;border-radius:6px;padding:4px 14px;font-weight:bold;cursor:pointer;">حذف</button></td>
+        <td><button type="button" class="subscription-row-action" onclick="editSubscription('${sub.id}')"><i class="fa-solid fa-pen" aria-hidden="true"></i> تعديل</button></td>
+        <td><button type="button" class="subscription-row-action subscription-row-delete" onclick="deleteSubscription('${sub.id}')"><i class="fa-solid fa-trash-can" aria-hidden="true"></i> حذف</button></td>
     `;
     rows.push(tr);
   });
@@ -446,9 +491,10 @@ async function loadSubscriptions() {
       const groupRow = document.createElement('tr');
       groupRow.className = 'lecture-group-row';
       groupRow.innerHTML = `<td colspan="12"><div class="grade-content-groups">
-        ${notes.length ? `<details class="subscription-contents"><summary>ملازم فردية · ${grade} (${notes.length})</summary><ul style="padding:4px 0;margin:0;list-style:none;">${notes.map(note => `<li style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:3px 0;border-bottom:1px dashed #e0e0e0;"><span><strong>${Number(note.sortOrder) || '—'}.</strong> ${note.name} <small style="color:#666;">${note.linkedSubscription ? `تابعة لـ ${note.linkedSubscription} · ` : ''}${note.price} ج · متبقي ${note.stock || 0}</small></span><button type="button" onclick="event.stopPropagation(); editSubscription('${note.id}')" style="background:#1976d2;color:#fff;border:none;border-radius:4px;padding:2px 8px;font-size:11px;font-weight:bold;cursor:pointer;" title="تعديل هذه الملزمة">✏️ تعديل</button></li>`).join('')}</ul></details>` : ''}
         ${lectures.length ? `<details class="subscription-contents"><summary>محاضرات فردية · ${grade} (${lectures.length})</summary><ul>${lectures.map(lecture => `<li>${lecture.name} <small>${lecture.price} ج</small></li>`).join('')}</ul></details>` : ''}
       </div></td>`;
+      if (notes.length) groupRow.querySelector('.grade-content-groups')
+        .prepend(renderIndividualBookletGroup(grade, notes, expandedBookletGrades.has(String(grade))));
       rows.push(groupRow);
     });
   }
@@ -518,30 +564,52 @@ window.editSubscription = async (id) => {
   if (!subDoc) return alert("لم يتم العثور على الاشتراك!");
   const sub = subDoc.data();
   const normalizeName = value => String(value || '').trim().replace(/\s+/g, ' ').toLocaleLowerCase();
-  const linkedParentOptions = subscriptionRecords
-    .filter(subscription => subscription.type === 'ملازم' && subscription.grade === sub.grade && subscription.id !== id)
-    .map(subscription => `<option value="${subscription.name}" ${sub.linkedSubscription === subscription.name ? 'selected' : ''}>${subscription.name}</option>`)
-    .join('');
-
-  const modal = document.createElement('div');
-  modal.style = 'position:fixed;top:0;left:0;width:100vw;height:100vh;background:#0004;z-index:3000;display:flex;align-items:center;justify-content:center;padding:16px;box-sizing:border-box;';
+  const opener = document.activeElement;
+  const modal = document.createElement('dialog');
+  modal.className = 'subscription-edit-dialog';
+  modal.setAttribute('aria-labelledby', 'subscription-edit-title');
+  let saving = false;
+  const closeModal = () => {
+    if (saving) return;
+    modal.close();
+    modal.remove();
+    opener?.focus();
+  };
   modal.innerHTML = `
-    <div style="background:#fff;padding:26px 22px;border-radius:14px;width:480px;max-width:96vw;max-height:90vh;overflow-y:auto;box-shadow:0 8px 36px rgba(25,118,210,0.25);box-sizing:border-box;">
-      <h3 style='margin:0 0 16px 0;color:#1976d2;display:flex;align-items:center;gap:8px;'>✏️ تعديل الاشتراك</h3>
-
-      <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>📝 اسم الاشتراك</label>
-      <input id='edit-name' value='${sub.name}' style='width:100%;margin-bottom:12px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
-
-      <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>📂 نوع الاشتراك</label>
-      <select id='edit-type' style='width:100%;margin-bottom:12px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
+      <header class="subscription-edit-header">
+        <div><h2 id="subscription-edit-title">${sub.type === 'ملازم فردية' ? 'تعديل الملزمة الفردية' : 'تعديل الاشتراك'}</h2><p id="subscription-edit-name"></p></div>
+        <button id="close-edit-sub" type="button" aria-label="إغلاق نافذة التعديل"><i class="fa-solid fa-xmark" aria-hidden="true"></i></button>
+      </header>
+      <div class="subscription-edit-body">
+      <div class="subscription-edit-grid">
+      <label class="subscription-edit-wide" for="edit-name">${sub.type === 'ملازم فردية' ? 'اسم الملزمة' : 'اسم الاشتراك'}
+        <input id="edit-name" autofocus>
+      </label>
+      <label for="edit-type">نوع الاشتراك
+      <select id="edit-type">
         ${['كورسات', 'ملازم', 'محاضرات فردية', 'ملازم فردية'].map(t => `<option value="${t}" ${sub.type === t ? 'selected' : ''}>${t}</option>`).join('')}
       </select>
-
-      <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>🎓 الفرقة الدراسية</label>
-      <select id='edit-grade' style='width:100%;margin-bottom:12px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
+      </label>
+      <label for="edit-grade">الفرقة الدراسية
+      <select id="edit-grade">
         ${['أولى', 'ثانية', 'ثالثة', 'رابعة'].map(g => `<option value="${g}" ${sub.grade === g ? 'selected' : ''}>${g}</option>`).join('')}
-        ${!['أولى', 'ثانية', 'ثالثة', 'رابعة'].includes(sub.grade) && sub.grade ? `<option value="${sub.grade}" selected>${sub.grade}</option>` : ''}
       </select>
+      </label>
+      <label for="edit-price">السعر بالجنيه
+        <input id="edit-price" type="number" step="0.01">
+      </label>
+      <label for="edit-online-cards">عدد كروت الأونلاين
+        <input id="edit-online-cards" type="number" min="0" step="1">
+      </label>
+      </div>
+      ${['ملازم', 'ملازم فردية'].includes(sub.type) ? `
+      <label class="subscription-edit-visibility" for="edit-booklet-published">
+        <input id="edit-booklet-published" type="checkbox" ${sub.published === true ? 'checked' : ''}>
+        <span>
+          <strong>إظهار في الكاشير</strong>
+          <small>شيل العلامة لو عايز تخفي الملزمة من اختيارات البيع الجديدة.</small>
+        </span>
+      </label>` : ''}
 
       ${sub.type === 'ملازم' ? `
       <div id="parent-linked-booklets-section" style="margin-top:8px;margin-bottom:14px;padding:12px;background:#f0f7ff;border:1px solid #bbdefb;border-radius:10px;">
@@ -560,38 +628,61 @@ window.editSubscription = async (id) => {
       ` : ''}
 
       ${sub.type === 'ملازم فردية' ? `
-      <div id="individual-booklet-link-group">
-        <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>
-          📚 باقات الاشتراكات المرتبطة بهذه الملزمة <small style="color:#666;font-weight:normal;">(يمكنك اختيار أكثر من باقة)</small>
-        </label>
+      <details id="individual-booklet-link-group" ${getNoteLinkedSubscriptions(sub).length ? 'open' : ''}>
+        <summary>باقات الملازم المرتبطة <small>(اختياري)</small></summary>
         <div id="edit-linked-parents-checklist" style="max-height:140px;overflow-y:auto;border:1px solid #cde4ff;border-radius:7px;padding:8px;background:#fafdff;margin-bottom:12px;">
         </div>
+        <div id="edit-booklet-order-field" hidden>
         <label for='edit-sort-order' style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>الترتيب الافتراضي داخل الاشتراكات</label>
         <input id='edit-sort-order' type='number' min='1' step='1' value='${Number.isInteger(Number(sub.sortOrder)) && Number(sub.sortOrder) > 0 ? Number(sub.sortOrder) : ''}' placeholder='مثال: 1' style='width:100%;margin-bottom:12px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
-      </div>` : ''}
-
-      <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>💰 السعر (بالجنيه)</label>
-      <input id='edit-price' type='number' value='${sub.price}' style='width:100%;margin-bottom:12px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
+        </div>
+      </details>` : ''}
 
       ${['ملازم', 'ملازم فردية'].includes(sub.type) ? `<div id="edit-booklet-stock-group">
-        <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>📦 مخزون الملزمة <small style="color:#888;font-weight:normal;">(يمكن تصفيره)</small></label>
-        <input id='edit-stock' type='number' min='0' step='1' value='${sub.stock || 0}' style='width:100%;margin-bottom:8px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
-        <button id="zero-booklet-stock" type="button" style="margin-bottom:12px;background:#fff3e0;color:#a84b00;border:1px solid #f2c078;border-radius:7px;padding:7px 12px;font-weight:bold;cursor:pointer;font-size:13px;">تصفير مخزون الملزمة</button>
+        <label for="edit-stock">مخزون الملزمة</label>
+        <input id="edit-stock" type="number" min="0" step="1">
+        <button id="zero-booklet-stock" type="button">تصفير المخزون</button>
       </div>` : ''}
 
-      <label style='display:block;margin-bottom:4px;font-weight:bold;color:#1976d2;'>🃏 عدد كروت الأونلاين المرتبطة <small style="color:#888;font-weight:normal;">(0 = لا يوجد)</small></label>
-      <input id='edit-online-cards' type='number' value='${sub.onlineCardsCount || 0}' min='0' style='width:100%;margin-bottom:18px;padding:9px;border-radius:7px;border:1px solid #cde4ff;box-sizing:border-box;font-size:14px;'>
-
-      <div style='display:flex;gap:10px;justify-content:flex-end;'>
-        <button id='save-edit-sub' style='background:#1976d2;color:#fff;padding:9px 24px;border:none;border-radius:8px;cursor:pointer;font-weight:bold;font-size:14px;'>حفظ التعديلات</button>
-        <button id='cancel-edit-sub' style='background:#eee;color:#333;padding:9px 20px;border:none;border-radius:8px;cursor:pointer;font-size:14px;'>إلغاء</button>
       </div>
-    </div>
+      <footer class="subscription-edit-footer">
+        <p id="subscription-edit-status" role="status"></p>
+        <button id="save-edit-sub" type="button">حفظ التعديلات</button>
+        <button id="cancel-edit-sub" type="button">إلغاء</button>
+      </footer>
   `;
   document.body.appendChild(modal);
 
   const editGradeField = document.getElementById('edit-grade');
   const editTypeField = document.getElementById('edit-type');
+  const updateEditBookletOrder = () => {
+    const field = modal.querySelector('#edit-booklet-order-field');
+    if (field) field.hidden = !modal.querySelector('.parent-link-cb:checked');
+  };
+  modal.querySelector('#edit-linked-parents-checklist')?.addEventListener('change', updateEditBookletOrder);
+  if (sub.grade && !Array.from(editGradeField.options).some(option => option.value === sub.grade)) {
+    editGradeField.add(new Option(sub.grade, sub.grade, true, true));
+  }
+  modal.querySelector('#subscription-edit-name').textContent = sub.name || '';
+  modal.querySelector('#edit-name').value = sub.name || '';
+  modal.querySelector('#edit-price').value = sub.price ?? '';
+  modal.querySelector('#edit-online-cards').value = sub.onlineCardsCount || 0;
+  const stockField = modal.querySelector('#edit-stock');
+  if (stockField) stockField.value = sub.stock ?? 0;
+  const editStatus = modal.querySelector('#subscription-edit-status');
+  const saveButton = modal.querySelector('#save-edit-sub');
+  const setSaving = pending => {
+    saving = pending;
+    modal.setAttribute('aria-busy', String(pending));
+    for (const control of modal.querySelectorAll('button')) control.disabled = pending;
+    saveButton.textContent = pending ? 'جاري الحفظ…' : 'حفظ التعديلات';
+  };
+  modal.querySelector('#close-edit-sub').onclick = closeModal;
+  modal.addEventListener('cancel', event => {
+    event.preventDefault();
+    closeModal();
+  });
+  modal.showModal();
 
   // دالة عرض باقات الاشتراكات عند تعديل ملزمة فردية
   const renderEditLinkedParents = (selectedGrade) => {
@@ -602,6 +693,7 @@ window.editSubscription = async (id) => {
     );
     if (!parentSubs.length) {
       checklist.innerHTML = `<p style="margin:0;color:#888;font-size:12px;">لا توجد باقات ملازم مسجلة في فرقة (${selectedGrade}).</p>`;
+      updateEditBookletOrder();
       return;
     }
     checklist.innerHTML = parentSubs.map(p => `
@@ -612,9 +704,8 @@ window.editSubscription = async (id) => {
     `).join('');
   };
 
-  if (sub.type === 'ملازم فردية') {
-    renderEditLinkedParents(sub.grade);
-  }
+  if (sub.type === 'ملازم فردية') renderEditLinkedParents(sub.grade);
+  updateEditBookletOrder();
 
   // دالة عرض وتحديث الملازم التابعة للاشتراك الأب حسب الفرقة
   const renderParentLinkedBooklets = (selectedGrade) => {
@@ -699,9 +790,10 @@ window.editSubscription = async (id) => {
 
     container.querySelectorAll('.quick-edit-inner-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
+        if (saving) return;
         e.stopPropagation();
         const bId = btn.getAttribute('data-id');
-        modal.remove();
+        closeModal();
         editSubscription(bId);
       });
     });
@@ -718,10 +810,11 @@ window.editSubscription = async (id) => {
     }
     if (sub.type === 'ملازم فردية') {
       renderEditLinkedParents(selectedGrade);
+      updateEditBookletOrder();
     }
   });
 
-  document.getElementById('cancel-edit-sub').onclick = () => modal.remove();
+  document.getElementById('cancel-edit-sub').onclick = closeModal;
 
   document.getElementById('zero-booklet-stock')?.addEventListener('click', () => {
     if (!window.confirm('هل تريد تصفير مخزون هذه الملزمة؟ سيتم تسجيل الحركة في سجل المخزون.')) return;
@@ -730,29 +823,31 @@ window.editSubscription = async (id) => {
     document.getElementById('save-edit-sub').click();
   });
 
-  document.getElementById('save-edit-sub').onclick = async () => {
+  saveButton.onclick = async () => {
+    if (saving) return;
+    editStatus.textContent = '';
     const newName = document.getElementById('edit-name').value.trim();
     const newType = document.getElementById('edit-type').value;
     const newGrade = document.getElementById('edit-grade').value;
     const newPrice = parseFloat(document.getElementById('edit-price').value);
+    const publishedInput = modal.querySelector('#edit-booklet-published');
+    const updatedVisibility = publishedInput && publishedInput.checked !== (sub.published === true)
+      ? { published: publishedInput.checked }
+      : {};
     const newStock = parseInt(document.getElementById('edit-stock')?.value ?? sub.stock ?? 0) || 0;
     const newOnlineCards = parseInt(document.getElementById('edit-online-cards').value) || 0;
     const newSortOrder = Number(document.getElementById('edit-sort-order')?.value);
 
     if (!newName || !newType || !newGrade || isNaN(newPrice)) {
-      window.showNotification('يرجى ملء كل الحقول الأساسية', 'error');
+      editStatus.textContent = 'يرجى ملء كل الحقول الأساسية.';
       return;
     }
 
     let selectedParentsForIndividualNote = [];
     if (newType === 'ملازم فردية') {
       selectedParentsForIndividualNote = Array.from(document.querySelectorAll('#edit-linked-parents-checklist .parent-link-cb:checked')).map(cb => cb.value);
-      if (!selectedParentsForIndividualNote.length) {
-        window.showNotification('اختر على الأقل باقة اشتراك واحدة مرتبطة بهذه الملزمة', 'error');
-        return;
-      }
-      if (!Number.isInteger(newSortOrder) || newSortOrder < 1) {
-        window.showNotification('أدخل ترتيبًا صحيحًا للملزمة يبدأ من 1', 'error');
+      if (selectedParentsForIndividualNote.length && (!Number.isInteger(newSortOrder) || newSortOrder < 1)) {
+        editStatus.textContent = 'أدخل ترتيبًا صحيحًا للملزمة يبدأ من ١.';
         return;
       }
     }
@@ -829,6 +924,7 @@ window.editSubscription = async (id) => {
       }
     }
 
+    setSaving(true);
     try {
       const subscriptionRef = doc(db, 'subscriptions', id);
       const movementRef = ['ملازم', 'ملازم فردية'].includes(newType) ? doc(collection(db, 'stockMovements')) : null;
@@ -859,6 +955,7 @@ window.editSubscription = async (id) => {
         }
 
         const updatedSubscription = {
+          ...updatedVisibility,
           name: newName,
           type: newType,
           grade: newGrade,
@@ -867,7 +964,7 @@ window.editSubscription = async (id) => {
           linkedSubscriptions: newType === 'ملازم فردية' ? selectedParentsForIndividualNote : [],
           linkedSubscription: newType === 'ملازم فردية' ? selectedParentsForIndividualNote.join(', ') : '',
           sortOrders: newType === 'ملازم فردية' ? updatedSortOrders : {},
-          sortOrder: newType === 'ملازم فردية' ? newSortOrder : null
+          sortOrder: selectedParentsForIndividualNote.length ? newSortOrder : null
         };
         if (['ملازم', 'ملازم فردية'].includes(newType)) updatedSubscription.stock = newStock;
         transaction.update(subscriptionRef, updatedSubscription);
@@ -900,11 +997,13 @@ window.editSubscription = async (id) => {
       });
     } catch (error) {
       console.error('تعذر حفظ تعديل الاشتراك والمخزون:', error);
-      window.showNotification('تعذر حفظ التعديلات. تحقق من الاتصال ثم حاول مرة أخرى.', 'error');
+      editStatus.textContent = 'تعذر حفظ التعديلات. تحقق من الاتصال ثم حاول مرة أخرى.';
       return;
+    } finally {
+      setSaving(false);
     }
 
-    modal.remove();
+    closeModal();
     window.showNotification('تم حفظ التعديلات والملازم المرتبطة بنجاح', 'success');
     loadSubscriptions();
   };

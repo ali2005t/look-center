@@ -109,6 +109,10 @@ let pageLoading = true;
 let pageActive = false;
 let renderTimer;
 let searchTimer;
+let cachedInvoicePage = null;
+let invoicePageViewer = null;
+const invoicePageCacheKey = 'look.invoicePage.v1:' + db.app.options.projectId;
+const invoicePageCacheLifetime = 5 * 60 * 1000;
 let invoiceViewMode = localStorage.getItem('invoicesViewMode') === 'cards' ? 'cards' : 'table';
 
 function renderInvoiceSyncStatus() {
@@ -121,10 +125,11 @@ function renderInvoiceSyncStatus() {
     status.style.cssText = 'position:fixed;bottom:12px;left:12px;z-index:11000;max-width:min(420px,calc(100vw - 24px));padding:8px 12px;border:1px solid #e0ad36;border-radius:6px;background:#fff8df;color:#4d3b08;font-size:13px;font-weight:600;direction:rtl;box-shadow:0 2px 8px rgba(0,0,0,.14);pointer-events:none;';
     document.body.appendChild(status);
   }
-  const isStale = !navigator.onLine || invoicePendingServerSnapshots.size > 0 || invoiceRealtimeFailures.size > 0;
+  const isStale = cachedInvoicePage || !navigator.onLine || invoicePendingServerSnapshots.size > 0 || invoiceRealtimeFailures.size > 0;
   status.textContent = !navigator.onLine
     ? 'الاتصال غير متاح؛ البيانات المعروضة قد تكون قديمة.'
     : invoiceRealtimeFailures.size > 0 ? 'تعذر استمرار التحديث اللحظي؛ حدّث الصفحة للتحقق من أحدث البيانات.'
+    : cachedInvoicePage ? 'دي آخر قائمة اتعرضت؛ جارٍ التحقق من التحديثات.'
     : isStale ? 'جارٍ مزامنة البيانات مع الخادم؛ قد تكون البيانات المعروضة من الذاكرة.' : '';
   status.hidden = !isStale;
 }
@@ -313,8 +318,7 @@ function checkLegacyInvoiceCoverage() {
   });
 }
 
-window.addEventListener('pagehide', () => {
-  pageActive = false;
+function stopInvoicePageData() {
   invoicePageGeneration++;
   legacyCountCheck = null;
   legacyCoverageReady = false;
@@ -327,6 +331,16 @@ window.addEventListener('pagehide', () => {
   searchTimer = null;
   for (const { unsubscribe } of invoiceSubscriptions.values()) unsubscribe();
   invoiceSubscriptions.clear();
+  for (const name of Object.keys(invoiceSnapshots)) delete invoiceSnapshots[name];
+  invoicePage = 0;
+  pageHasMore = false;
+  pageLoading = true;
+  invalidateInvoicePageCount();
+}
+
+window.addEventListener('pagehide', () => {
+  pageActive = false;
+  stopInvoicePageData();
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
@@ -556,17 +570,118 @@ async function fetchCurrentRecipient() {
   }
 }
 
-// مراقبة حالة تسجيل الدخول وتحديث اسم المستلم تلقائياً
 const auth = getAuth();
-onAuthStateChanged(auth, (user) => {
-  fetchCurrentRecipient();
+
+function setInvoicePageViewer(user) {
+  if (invoicePageViewer === user?.uid) return;
+  if (invoicePageViewer) stopInvoicePageData();
+  invoicePageViewer = user?.uid ?? null;
+  cachedInvoicePage = null;
+  allInvoices = [];
+  filteredInvoices = [];
+  if (!invoicePageViewer) {
+    try { sessionStorage.removeItem(invoicePageCacheKey); } catch {}
+    tableBody.textContent = '';
+    if (invoiceCardsContainer) invoiceCardsContainer.textContent = '';
+    return;
+  }
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(invoicePageCacheKey));
+    if (saved && saved.uid !== invoicePageViewer) sessionStorage.removeItem(invoicePageCacheKey);
+    if (saved?.uid === invoicePageViewer && Date.now() - saved.savedAt < invoicePageCacheLifetime
+        && Array.isArray(saved.rows) && saved.rows.length && saved.rows.length <= invoicePageSize) {
+      cachedInvoicePage = saved;
+    }
+  } catch (error) {
+    console.debug('Invoice page cache is unavailable:', error);
+  }
+}
+
+function renderCachedInvoicePage() {
+  const cardsMode = invoiceViewMode === 'cards';
+  document.getElementById('invoices-table').hidden = cardsMode;
+  if (invoiceCardsContainer) invoiceCardsContainer.hidden = !cardsMode;
+  document.querySelectorAll('[data-invoice-view]').forEach(button => {
+    const active = button.dataset.invoiceView === invoiceViewMode;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  tableBody.replaceChildren();
+  const rows = cachedInvoicePage.rows;
+  for (const values of rows) {
+    const row = tableBody.insertRow();
+    for (const value of values) row.insertCell().textContent = value;
+    row.insertCell().textContent = '—';
+  }
+  if (invoiceCardsContainer) {
+    invoiceCardsContainer.replaceChildren();
+    for (const [number, student, , items] of rows) {
+      const card = document.createElement('article');
+      card.className = 'invoice-card';
+      const title = document.createElement('div');
+      title.className = 'invoice-card-head';
+      title.textContent = 'فاتورة #' + number;
+      const body = document.createElement('div');
+      body.className = 'invoice-card-body';
+      const name = document.createElement('h3');
+      name.textContent = student;
+      const detail = document.createElement('p');
+      detail.textContent = items;
+      body.append(name, detail);
+      card.append(title, body);
+      invoiceCardsContainer.append(card);
+    }
+  }
+  updateInvoicePagination();
+  renderInvoiceSyncStatus();
+}
+
+function rememberInvoicePage() {
+  if (!invoicePageViewer || invoicePage !== 0
+      || invoiceFilterIds.some(id => document.getElementById(id).value.trim())) return;
+  const rows = [...tableBody.rows].filter(row => row.cells.length > 1)
+    .slice(0, invoicePageSize)
+    .map(row => [...row.cells].slice(0, -1).map(cell => cell.textContent.trim()));
+  try {
+    if (!rows.length) {
+      sessionStorage.removeItem(invoicePageCacheKey);
+      return;
+    }
+    sessionStorage.setItem(invoicePageCacheKey, JSON.stringify({
+      uid: invoicePageViewer,
+      savedAt: Date.now(),
+      rows
+    }));
+  } catch (error) {
+    console.debug('Could not remember invoice page:', error);
+  }
+}
+
+function invoiceSourcesConfirmed() {
+  return invoiceRealtimeCollections.every(name => {
+    const handle = invoiceSubscriptions.get(name);
+    const snapshot = invoiceSnapshots[name];
+    return snapshot?.metadata?.fromCache === false && !snapshot.metadata.hasPendingWrites
+      || orderedSources[name]?.name === 'vipRegistrations' && handle?.error?.code === 'permission-denied';
+  });
+}
+
+onAuthStateChanged(auth, user => {
+  setInvoicePageViewer(user);
+  if (user) {
+    fetchCurrentRecipient();
+    loadInvoices();
+  }
 });
 
 // تحميل الفواتير
 function loadInvoices() {
-  if (!pageActive || !tableBody) return;
+  if (!pageActive || !tableBody || !auth.currentUser) return;
+  if (cachedInvoicePage) renderCachedInvoicePage();
   startInvoiceRealtime();
   if ([...invoiceSubscriptions.values()].some(handle => !handle.ready)) return;
+  const confirmed = invoiceSourcesConfirmed();
+  if (cachedInvoicePage && !confirmed) return;
   checkLegacyInvoiceCoverage();
   const snapshots = [
     mergedInvoiceSnapshot('invoices'), mergedInvoiceSnapshot('studentRegistrations'), invoiceSnapshots.users,
@@ -596,9 +711,12 @@ function loadInvoices() {
     invoiceSourceComplete(invoiceSubscriptions.has(orderedSources[name].name) ? orderedSources[name].name : name));
   if (allResultsLoaded) invoicePageTotal = lastPage + 1;
   else scheduleInvoicePageCount();
+  cachedInvoicePage = null;
   pageLoading = false;
   updateInvoicePagination();
   renderInvoicesTable();
+  renderInvoiceSyncStatus();
+  if (confirmed) rememberInvoicePage();
 }
 
 function buildInvoiceRows(snapshots) {
@@ -774,6 +892,10 @@ function buildInvoiceRows(snapshots) {
 
 // عرض الفواتير في الجدول
 function renderInvoicesTable() {
+  if (cachedInvoicePage) {
+    renderCachedInvoicePage();
+    return;
+  }
   const invoicesTable = document.getElementById('invoices-table');
   const cardsMode = invoiceViewMode === 'cards';
   if (invoicesTable) invoicesTable.hidden = cardsMode;

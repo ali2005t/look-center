@@ -786,3 +786,45 @@ h2 {
   font-size: 15px;
   text-align: right;
 }
+
+
+.invoice-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  margin: 16px auto;
+  max-width: 440px;
+  border: 1px solid #dbe5e9;
+  border-radius: 14px;
+  background: #fff;
+  color: #183b43;
+  direction: rtl;
+}
+
+.invoice-pagination > button {
+  padding: 8px 12px;
+  border: 1px solid #bddbd6;
+  border-radius: 8px;
+  background: #edf8f6;
+  color: #104f48;
+  box-shadow: none;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.invoice-pagination > button {
+  white-space: nowrap;
+}
+
+.invoice-pagination button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.invoice-pagination .invoice-page-summary {
+  text-align: center;
+  font-weight: 700;
+}

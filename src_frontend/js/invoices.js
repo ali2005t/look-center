@@ -1,6 +1,6 @@
 // js/invoices.js
 import { db } from "./firebase.js";
-import { collection, getDocs, onSnapshot, doc, updateDoc, deleteDoc, setDoc, runTransaction, Timestamp, query, where } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { collection, getDocs, getDocsFromServer, getCountFromServer, onSnapshot, doc, updateDoc, deleteDoc, setDoc, runTransaction, Timestamp, query, where, orderBy, limit, documentId } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { collection as collection2, getDocs as getDocs2 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 import { doc as doc2, getDoc } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
@@ -13,7 +13,6 @@ const invoiceCardsContainer = document.getElementById('invoice-cards');
 // متغيرات لتخزين الفواتير الكل والفواتير المصفاة
 let allInvoices = [];
 let filteredInvoices = [];
-let loadRequestId = 0;
 
 function normalizeOfferClaimPhone(value) {
   let digits = String(value || '')
@@ -73,8 +72,269 @@ async function deleteInvoiceRecord(targetCollection, id) {
 
 // متغير عالمي لاسم المستلم
 let currentRecipient = '-';
-let realtimeStarted = false;
+const invoicePageSize = 10;
+const invoiceNumberFields = { invoices: 'num', studentRegistrations: 'invoiceNumber', vipRegistrations: 'invoiceNumber' };
+const numberRanges = { number: [1, Number.MAX_SAFE_INTEGER], text: ['', '\uf8ff'] };
+// The student portal can create a registration before assigning an invoice number.
+const portalSource = 'studentRegistrations';
+const orderedSources = Object.fromEntries(Object.entries(invoiceNumberFields)
+  .filter(([name]) => name !== portalSource)
+  .flatMap(([name, field]) => Object.entries(numberRanges)
+    .map(([type, range]) => [name + ':' + type, { name, field, range, type }])));
+const invoiceRealtimeCollections = [...Object.keys(orderedSources), portalSource, 'users', 'subscriptions'];
+const legacyInvoiceNames = Object.keys(invoiceNumberFields).filter(name => name !== portalSource);
+let legacyCountCheck;
+let legacyCoverageReady = false;
+let invoicePageGeneration = 0;
+const invoiceSubscriptions = new Map();
+const invoiceSnapshots = Object.create(null);
+const invoicePendingServerSnapshots = new Set(invoiceRealtimeCollections);
+const invoiceRealtimeFailures = new Set();
+let invoicePage = 0;
+let pageHasMore = false;
+let invoicePageTotal = null;
+let exactCountPending = false;
+let countRevision = 0;
+let failedCountRevision = -1;
+let pageCountError = null;
+let invoiceQuotaError = null;
+let countReadQueue = Promise.resolve();
+const invoiceSourceCounts = new Map();
+let countTimer;
+const invoiceFilterIds = [
+  'filter-invoice-num', 'filter-type', 'filter-grade', 'filter-study-type',
+  'search-student', 'search-phone', 'filter-recipient'
+];
+let pageLoading = true;
+let pageActive = false;
+let renderTimer;
+let searchTimer;
 let invoiceViewMode = localStorage.getItem('invoicesViewMode') === 'cards' ? 'cards' : 'table';
+
+function renderInvoiceSyncStatus() {
+  let status = document.getElementById('firestore-freshness-status');
+  if (!status) {
+    status = document.createElement('div');
+    status.id = 'firestore-freshness-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.style.cssText = 'position:fixed;bottom:12px;left:12px;z-index:11000;max-width:min(420px,calc(100vw - 24px));padding:8px 12px;border:1px solid #e0ad36;border-radius:6px;background:#fff8df;color:#4d3b08;font-size:13px;font-weight:600;direction:rtl;box-shadow:0 2px 8px rgba(0,0,0,.14);pointer-events:none;';
+    document.body.appendChild(status);
+  }
+  const isStale = !navigator.onLine || invoicePendingServerSnapshots.size > 0 || invoiceRealtimeFailures.size > 0;
+  status.textContent = !navigator.onLine
+    ? 'الاتصال غير متاح؛ البيانات المعروضة قد تكون قديمة.'
+    : invoiceRealtimeFailures.size > 0 ? 'تعذر استمرار التحديث اللحظي؛ حدّث الصفحة للتحقق من أحدث البيانات.'
+    : isStale ? 'جارٍ مزامنة البيانات مع الخادم؛ قد تكون البيانات المعروضة من الذاكرة.' : '';
+  status.hidden = !isStale;
+}
+
+function recordInvoiceSnapshotStatus(collectionName, snapshot) {
+  if (snapshot.metadata?.fromCache === false) invoicePendingServerSnapshots.delete(collectionName);
+  else invoicePendingServerSnapshots.add(collectionName);
+  renderInvoiceSyncStatus();
+}
+
+window.addEventListener('offline', () => {
+  invoiceRealtimeCollections.forEach(collectionName => invoicePendingServerSnapshots.add(collectionName));
+  renderInvoiceSyncStatus();
+});
+
+window.addEventListener('online', () => {
+  invalidateInvoicePageCount();
+  invoiceRealtimeCollections.forEach(collectionName => invoicePendingServerSnapshots.add(collectionName));
+  renderInvoiceSyncStatus();
+});
+
+function emptyInvoiceSnapshot() {
+  return { docs: [], forEach: () => {} };
+}
+
+function scheduleInvoiceReload() {
+  if (searchTimer) return;
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(loadInvoices, 0);
+}
+
+function orderedInvoiceQuery(name, size = null) {
+  const { name: collectionName, field, range } = orderedSources[name];
+  const source = collection(db, collectionName);
+  const constraints = [
+    where(field, '>=', range[0]), where(field, '<=', range[1]),
+    orderBy(field, 'asc'), orderBy(documentId(), 'asc')
+  ];
+  return query(source, ...constraints, ...(size === null ? [] : [limit(size)]));
+}
+
+function watchInvoiceCollection(name, size = null) {
+  const handle = { size, ready: false, error: null };
+  invoiceSubscriptions.get(name)?.unsubscribe();
+  invoiceSubscriptions.set(name, handle);
+  invoicePendingServerSnapshots.add(name);
+  invoiceRealtimeFailures.delete(name);
+  const target = orderedSources[name] ? orderedInvoiceQuery(name, size) : collection(db, name);
+  handle.unsubscribe = onSnapshot(target, { includeMetadataChanges: true }, snapshot => {
+    if (invoiceSubscriptions.get(name) !== handle) return;
+    if (handle.ready && snapshot.docChanges().length) invalidateInvoicePageCount();
+    invoiceSnapshots[name] = snapshot;
+    handle.ready = true;
+    recordInvoiceSnapshotStatus(name, snapshot);
+    scheduleInvoiceReload();
+  }, error => {
+    if (invoiceSubscriptions.get(name) !== handle) return;
+    handle.error = error;
+    if (error.code === 'resource-exhausted') invoiceQuotaError = error;
+    console.warn('Could not listen to invoices data:', name, error);
+    invoiceRealtimeFailures.add(name);
+    invoiceSnapshots[name] ??= emptyInvoiceSnapshot();
+    handle.ready = true;
+    scheduleInvoiceReload();
+    renderInvoiceSyncStatus();
+  });
+}
+
+function startInvoiceRealtime() {
+  if (!navigator.onLine && !invoiceSubscriptions.size) renderInvoiceSyncStatus();
+  for (const name of invoiceRealtimeCollections) {
+    if (!invoiceSubscriptions.has(name)) watchInvoiceCollection(name, orderedSources[name]?.type === 'number' ? invoicePageSize + 1 : null);
+  }
+}
+
+function invoiceDateValue(value) {
+  if (value?.toMillis) return value.toMillis();
+  return Date.parse(value) || 0;
+}
+
+function invoiceDisplayDate(value) {
+  const time = invoiceDateValue(value);
+  return time ? new Date(time).toLocaleDateString('ar-EG') : value || '-';
+}
+
+function invoiceNumberValue(value) {
+  const digits = String(value ?? '').trim().replace(/[٠-٩۰-۹]/g, digit =>
+    String(digit.charCodeAt(0) - (digit >= '۰' ? 1776 : 1632))
+  );
+  const number = Number(digits);
+  return /^\d+$/.test(digits) && Number.isSafeInteger(number) && number > 0 ? number : Infinity;
+}
+
+function compareInvoiceOrder(a, b) {
+  return invoiceNumberValue(a.num) - invoiceNumberValue(b.num)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    || a.sourceCollection.localeCompare(b.sourceCollection);
+}
+
+function needsMoreInvoices(name, cutoff) {
+  const handle = invoiceSubscriptions.get(name);
+  const snapshot = invoiceSnapshots[name];
+  if (invoiceQuotaError || handle.size === null || invoiceRealtimeFailures.has(name) || snapshot.metadata?.fromCache || snapshot.docs.length < handle.size) return false;
+  const oldest = snapshot.docs.at(-1);
+  const ordered = orderedSources[name];
+  return !cutoff || compareInvoiceOrder({
+    id: oldest.id,
+    sourceCollection: ordered.name,
+    num: oldest.data()[ordered.field]
+  }, cutoff) < 0;
+}
+
+function numberIsQueryable(value) {
+  return typeof value === 'string'
+    ? value <= numberRanges.text[1]
+    : typeof value === 'number' && value >= 1 && value <= Number.MAX_SAFE_INTEGER;
+}
+
+function mergedInvoiceSnapshot(name, snapshots = invoiceSnapshots) {
+  if (name === portalSource || snapshots[name]) return snapshots[name];
+  const docs = Object.keys(numberRanges).flatMap(type => snapshots[name + ':' + type].docs);
+  return { docs, forEach: callback => docs.forEach(callback) };
+}
+
+function invoiceSourceComplete(name) {
+  const snapshot = invoiceSnapshots[name];
+  const handle = invoiceSubscriptions.get(name);
+  return !invoiceRealtimeFailures.has(name) && snapshot?.metadata?.fromCache === false
+    && (handle.size === null || snapshot.docs.length < handle.size);
+}
+
+function readForInvoiceCount(read) {
+  const result = countReadQueue.then(async () => {
+    if (invoiceQuotaError) throw invoiceQuotaError;
+    try {
+      return await read();
+    } catch (error) {
+      if (error.code === 'resource-exhausted') invoiceQuotaError = error;
+      throw error;
+    }
+  });
+  countReadQueue = result.catch(() => {});
+  return result;
+}
+
+async function countInvoiceSource(name) {
+  if (invoiceSourceComplete(name)) return invoiceSnapshots[name].docs.length;
+  if (orderedSources[name]?.name === 'vipRegistrations'
+      && invoiceSubscriptions.get(name)?.error?.code === 'permission-denied') return 0;
+  if (!invoiceSourceCounts.has(name)) {
+    const pending = readForInvoiceCount(() => getCountFromServer(orderedInvoiceQuery(name)))
+      .then(snapshot => snapshot.data().count);
+    invoiceSourceCounts.set(name, pending);
+  }
+  return invoiceSourceCounts.get(name);
+}
+
+async function findUnnumberedInvoiceSources(generation) {
+  for (const name of legacyInvoiceNames) {
+    if (!pageActive || generation !== invoicePageGeneration) return;
+    if (invoiceSubscriptions.get(name + ':number')?.error?.code === 'permission-denied' && name === 'vipRegistrations') continue;
+    const total = await readForInvoiceCount(() => getCountFromServer(collection(db, name)));
+    const numeric = await countInvoiceSource(name + ':number');
+    const text = await countInvoiceSource(name + ':text');
+    if (generation === invoicePageGeneration && pageActive && total.data().count > numeric + text) {
+      watchInvoiceCollection(name);
+    }
+  }
+}
+
+function checkLegacyInvoiceCoverage() {
+  if (legacyCountCheck || invoiceQuotaError || !navigator.onLine) return;
+  const generation = invoicePageGeneration;
+  legacyCountCheck = findUnnumberedInvoiceSources(generation).then(() => {
+    if (generation === invoicePageGeneration && pageActive) legacyCoverageReady = true;
+  }).catch(error => {
+    if (generation === invoicePageGeneration && pageActive) {
+      failedCountRevision = countRevision;
+      pageCountError = error;
+      console.warn('Could not check unnumbered invoices:', error);
+    }
+  }).finally(() => {
+    if (generation === invoicePageGeneration && pageActive) {
+      scheduleInvoiceReload();
+    }
+  });
+}
+
+window.addEventListener('pagehide', () => {
+  pageActive = false;
+  invoicePageGeneration++;
+  legacyCountCheck = null;
+  legacyCoverageReady = false;
+  for (const name of legacyInvoiceNames) delete invoiceSnapshots[name];
+  clearTimeout(renderTimer);
+  clearTimeout(searchTimer);
+  clearTimeout(countTimer);
+  countTimer = null;
+  countRevision++;
+  searchTimer = null;
+  for (const { unsubscribe } of invoiceSubscriptions.values()) unsubscribe();
+  invoiceSubscriptions.clear();
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) {
+    invalidateInvoicePageCount();
+    pageActive = true;
+    loadInvoices();
+  }
+});
 
 function escapeInvoiceHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -303,44 +563,45 @@ onAuthStateChanged(auth, (user) => {
 });
 
 // تحميل الفواتير
-async function loadInvoices() {
-  // Ensure tableBody exists before using it
-  if (!tableBody) {
-    console.error('Table body element not found');
-    return;
-  }
-
-  const requestId = ++loadRequestId;
-
-  if (!realtimeStarted) {
-    realtimeStarted = true;
-    onSnapshot(collection(db, 'invoices'), () => loadInvoices());
-    onSnapshot(collection(db, 'studentRegistrations'), () => loadInvoices());
-    onSnapshot(collection(db, 'vipRegistrations'), () => loadInvoices());
-    onSnapshot(collection(db, 'users'), () => loadInvoices());
-  }
-
-  tableBody.innerHTML = "<tr><td colspan='10'>جاري التحميل...</td></tr>";
-  let snapshots;
-  try {
-    snapshots = await Promise.all([
-      getDocs(collection(db, "invoices")),
-      getDocs(collection(db, "studentRegistrations")),
-      getDocs(collection(db, "users")),
-      getDocs(collection(db, "subscriptions")),
-      getDocs(collection(db, "vipRegistrations")).catch(error => {
-        console.warn('Could not read VIP registration invoice numbers:', error);
-        return { docs: [] };
-      })
-    ]);
-  } catch (error) {
-    console.error('Could not load invoices:', error);
-    if (requestId === loadRequestId) {
-      tableBody.innerHTML = "<tr><td colspan='15'>تعذر تحميل الفواتير. تحقق من الاتصال ثم أعد المحاولة.</td></tr>";
+function loadInvoices() {
+  if (!pageActive || !tableBody) return;
+  startInvoiceRealtime();
+  if ([...invoiceSubscriptions.values()].some(handle => !handle.ready)) return;
+  checkLegacyInvoiceCoverage();
+  const snapshots = [
+    mergedInvoiceSnapshot('invoices'), mergedInvoiceSnapshot('studentRegistrations'), invoiceSnapshots.users,
+    invoiceSnapshots.subscriptions, mergedInvoiceSnapshot('vipRegistrations')
+  ];
+  allInvoices = buildInvoiceRows(snapshots);
+  fillRecipientFilter();
+  const available = matchingInvoices(allInvoices);
+  const nextIndex = (invoicePage + 1) * invoicePageSize;
+  const sourcesToExpand = Object.keys(orderedSources).filter(name => !invoiceSubscriptions.has(orderedSources[name].name) && needsMoreInvoices(name, available[nextIndex]));
+  if (sourcesToExpand.length) {
+    pageLoading = true;
+    updateInvoicePagination();
+    for (const name of sourcesToExpand) {
+      const size = invoiceSubscriptions.get(name).size;
+      watchInvoiceCollection(name, size === invoicePageSize + 1 ? size + invoicePageSize : size * 2);
     }
     return;
   }
-  if (requestId !== loadRequestId) return;
+
+  const lastPage = Math.max(0, Math.ceil(available.length / invoicePageSize) - 1);
+  invoicePage = Math.min(invoicePage, lastPage);
+  const start = invoicePage * invoicePageSize;
+  filteredInvoices = available.slice(start, start + invoicePageSize);
+  pageHasMore = available.length > start + invoicePageSize;
+  const allResultsLoaded = legacyCoverageReady && invoiceSourceComplete(portalSource) && Object.keys(orderedSources).every(name =>
+    invoiceSourceComplete(invoiceSubscriptions.has(orderedSources[name].name) ? orderedSources[name].name : name));
+  if (allResultsLoaded) invoicePageTotal = lastPage + 1;
+  else scheduleInvoicePageCount();
+  pageLoading = false;
+  updateInvoicePagination();
+  renderInvoicesTable();
+}
+
+function buildInvoiceRows(snapshots) {
   const [snapshot, portalSnapshot, usersSnapshot, subscriptionsSnapshot, vipRegistrationsSnapshot] = snapshots;
   const subscriptionDocs = subscriptionsSnapshot.docs;
   const userNames = new Map();
@@ -348,24 +609,13 @@ async function loadInvoices() {
     const user = userDoc.data();
     userNames.set(userDoc.id, user.username || user.fullname || user.email || userDoc.id);
   });
-  tableBody.innerHTML = "";
-  let counters = {
-    'كورسات': 1,
-    'ملازم': 1,
-    'محاضرات فردية': 1,
-    'ملازم فردية': 1
-  };
-  let highestInvoiceNumber = 0;
-  allInvoices = [];
+  const rows = [];
   snapshot.forEach(docSnap => {
     const inv = docSnap.data();
     // استبعاد الفواتير الفردية من صفحة الفواتير الرئيسية
     if (inv.subType === 'ملازم فردية' || inv.subType === 'محاضرات فردية') return;
-    let type = inv.subType || '-';
-    let num = counters[type] || 1;
-    const storedNumber = Number(inv.num);
-    if (Number.isFinite(storedNumber)) highestInvoiceNumber = Math.max(highestInvoiceNumber, storedNumber);
-    allInvoices.push({
+    const type = inv.subType || '-';
+    rows.push({
       id: docSnap.id,
       sourceCollection: 'invoices',
       offer: inv.offer || null,
@@ -377,7 +627,7 @@ async function loadInvoices() {
       courseInvoiceNumber: inv.courseInvoiceNumber,
       bookletInvoiceId: inv.bookletInvoiceId || '',
       bookletInvoiceNumber: inv.bookletInvoiceNumber,
-      num: inv.num ?? num,
+      num: inv.num ?? '-',
       isVip: inv.isVip === true,
       isCustomBookletSubscription: inv.isCustomBookletSubscription === true || hasGeneratedBookletNote(inv.notes),
       subscriptionAmount: inv.subscriptionAmount ?? (hasGeneratedBookletNote(inv.notes)
@@ -402,7 +652,7 @@ async function loadInvoices() {
       installment: inv.installment || null,
       studyType: inv.studyType || '-',
       grade: inv.grade || '-',
-      date: inv.date ? (inv.date.toDate ? inv.date.toDate().toLocaleDateString('ar-EG') : inv.date) : '-',
+      date: invoiceDisplayDate(inv.date),
       status: inv.status || 'تم الحفظ',
       recipient: inv.recipient || '-',
       notes: cleanGeneratedBookletNote(inv.notes) || 'لا توجد',
@@ -411,16 +661,9 @@ async function loadInvoices() {
       linkedNotes: getLinkedNotesForInvoice({ ...inv, grade: inv.grade || '-' }, subscriptionDocs),
       onlineCardsDelivery: inv.onlineCardsDelivery || [] // للكروت الأونلاين
     });
-    counters[type] = num + 1;
   });
 
   // عرض تسجيلات الطلاب القادمة من QR بجانب فواتير الطلاب المشتركين.
-  portalSnapshot.docs.forEach(docSnap => {
-    highestInvoiceNumber = Math.max(highestInvoiceNumber, Number(docSnap.data().invoiceNumber) || 0);
-  });
-  vipRegistrationsSnapshot.docs.forEach(docSnap => {
-    highestInvoiceNumber = Math.max(highestInvoiceNumber, Number(docSnap.data().invoiceNumber) || 0);
-  });
   const linkedVipRegistrationIds = new Set(snapshot.docs.map(docSnap => docSnap.data().vipRegistrationId).filter(Boolean));
   vipRegistrationsSnapshot.docs.forEach(docSnap => {
     const registration = docSnap.data();
@@ -450,7 +693,7 @@ async function loadInvoices() {
       allocated += price;
       return { ...item, price };
     });
-    allInvoices.push({
+    rows.push({
       id: docSnap.id,
       sourceCollection: 'vipRegistrations',
       isVip: true,
@@ -473,9 +716,7 @@ async function loadInvoices() {
       amountCollected: installmentPaid,
       studyType: registration.studyType || '-',
       grade: registration.grade || '-',
-      date: (registration.paidAt || registration.registeredAt)?.toDate
-        ? (registration.paidAt || registration.registeredAt).toDate().toLocaleDateString('ar-EG')
-        : (registration.paidAt || registration.registeredAt || '-'),
+      date: invoiceDisplayDate(registration.registeredAt),
       status: 'VIP',
       recipient: registration.teacherName || '-',
       notes: cleanGeneratedBookletNote(registration.notes) || 'VIP QR',
@@ -485,7 +726,6 @@ async function loadInvoices() {
       onlineCardsDelivery: registration.onlineCardsDelivery || []
     });
   });
-  let nextPortalInvoiceNumber = highestInvoiceNumber + 1;
   portalSnapshot.forEach(docSnap => {
     const registration = docSnap.data();
     const visibleSubscriptions = normalizePortalSubscriptions(registration);
@@ -494,11 +734,8 @@ async function loadInvoices() {
     const paymentStatus = requestedAmount > paidAmount && paidAmount > 0
       ? 'partial'
       : registration.paymentStatus || (paidAmount > 0 ? 'paid' : 'unpaid');
-    const invoiceNumber = Number(registration.invoiceNumber) || nextPortalInvoiceNumber++;
-    if (!registration.invoiceNumber) {
-      updateDoc(doc(db, 'studentRegistrations', docSnap.id), { invoiceNumber }).catch(error => console.warn('Could not save portal invoice number', error));
-    }
-    allInvoices.push({
+    const invoiceNumber = registration.invoiceNumber || '-';
+    rows.push({
       id: docSnap.id,
       sourceCollection: 'studentRegistrations',
       isPortalRegistration: true,
@@ -520,7 +757,7 @@ async function loadInvoices() {
       subscriptionFallback: portalSubscriptionFallback(registration),
       studyType: registration.studyType || '-',
       grade: registration.grade || '-',
-      date: registration.registeredAt ? (registration.registeredAt.toDate ? registration.registeredAt.toDate().toLocaleDateString('ar-EG') : registration.registeredAt) : '-',
+      date: invoiceDisplayDate(registration.registeredAt),
       status: 'تسجيل طالب',
       agentId: registration.agentId || '-',
       recipient: userNames.get(registration.agentId) || registration.agentId || '-',
@@ -531,9 +768,7 @@ async function loadInvoices() {
       onlineCardsDelivery: registration.onlineCardsDelivery || []
     });
   });
-  filteredInvoices = [...allInvoices];
-  fillRecipientFilter();
-  renderInvoicesTable();
+  return rows.sort(compareInvoiceOrder);
 }
 
 
@@ -799,7 +1034,7 @@ function renderInvoicesTable() {
           });
           transaction.set(paymentRef, {
             registrationId: select.dataset.id,
-            invoiceNumber: current.invoiceNumber || registration?.num || null,
+            invoiceNumber: current.invoiceNumber || Number(registration?.num) || null,
             agentId: current.agentId || registration?.agentId || registration?.recipient || '-',
             studentName: current.studentName || registration?.student || '-',
             amount,
@@ -842,21 +1077,166 @@ function choosePaymentMethod(currentMethod = 'نقدي') {
 }
 
 // إضافة أحداث التصفية على عناصر التحكم
-['filter-invoice-num', 'filter-type', 'filter-grade', 'filter-study-type', 'search-student', 'search-phone', 'filter-recipient'].forEach(id => {
+invoiceFilterIds.forEach(id => {
   const el = document.getElementById(id);
-  if (el) el.addEventListener('input', filterInvoices);
+  if (el) el.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    clearTimeout(renderTimer);
+    invoicePage = 0;
+    invalidateInvoicePageCount();
+    pageLoading = true;
+    updateInvoicePagination();
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      loadInvoices();
+    }, el.tagName === 'INPUT' ? 350 : 0);
+  });
 });
 
 // تعبئة قائمة المستلمين تلقائياً من الفواتير
 function fillRecipientFilter() {
   const select = document.getElementById('filter-recipient');
   if (!select) return;
-  const recipients = Array.from(new Set(allInvoices.map(inv => inv.recipient).filter(x => x && x !== '-')));
-  select.innerHTML = '<option value="">كل المستلمين</option>' + recipients.map(r => `<option value="${r}">${r}</option>`).join('');
+  const previous = select.value;
+  const recipients = new Set([
+    ...Array.from(select.options, option => option.value),
+    ...allInvoices.map(inv => inv.recipient),
+    ...invoiceSnapshots.users.docs.map(doc => {
+      const user = doc.data();
+      return user.username || user.fullname || user.email;
+    })
+  ]);
+  select.replaceChildren(new Option('كل المستلمين', ''));
+  [...recipients].filter(name => name && name !== '-').sort((a, b) => a.localeCompare(b, 'ar'))
+    .forEach(name => select.add(new Option(name, name)));
+  select.value = previous;
 }
 
-// تصفية الفواتير بناءً على القيم المختارة في الفلاتر
-function filterInvoices() {
+function updateInvoicePagination() {
+  const label = document.getElementById('invoice-page-label');
+  const page = 'الصفحة ' + (invoicePage + 1);
+  label.textContent = invoicePageTotal !== null
+    ? page + ' من ' + invoicePageTotal
+    : invoiceQuotaError || countRevision === failedCountRevision
+      ? page + ' · ' + ((invoiceQuotaError || pageCountError)?.code === 'resource-exhausted' ? 'حصة القراءة انتهت' : 'الإجمالي غير متاح')
+      : page + ' من …';
+  document.getElementById('invoice-prev-page').disabled = pageLoading || invoicePage === 0;
+  document.getElementById('invoice-next-page').disabled = pageLoading || !pageHasMore;
+}
+
+function invalidateInvoicePageCount() {
+  clearTimeout(countTimer);
+  countTimer = null;
+  invoicePageTotal = null;
+  invoiceSourceCounts.clear();
+  countRevision++;
+}
+
+function readInvoiceCountSource(name) {
+  const collectionName = orderedSources[name]?.name ?? name;
+  const completeName = invoiceSubscriptions.has(collectionName) ? collectionName : name;
+  if (invoiceSourceComplete(completeName)) return invoiceSnapshots[completeName];
+  const optional = collectionName === 'vipRegistrations';
+  if (optional && invoiceSubscriptions.get(completeName)?.error?.code === 'permission-denied') return emptyInvoiceSnapshot();
+  const source = orderedSources[completeName] ? orderedInvoiceQuery(completeName) : collection(db, completeName);
+  return readForInvoiceCount(() => getDocsFromServer(source)).catch(error => {
+    if (optional && error.code === 'permission-denied') return emptyInvoiceSnapshot();
+    throw error;
+  });
+}
+
+async function countUnfilteredInvoices() {
+  const [total, excluded, vip] = await Promise.all([
+    invoiceSubscriptions.has('invoices')
+      ? invoiceSnapshots.invoices.docs.length
+      : Promise.all(Object.keys(numberRanges).map(type => countInvoiceSource('invoices:' + type)))
+        .then(counts => counts.reduce((sum, count) => sum + count, 0)),
+    invoiceSubscriptions.has('invoices') || Object.keys(numberRanges).every(type => invoiceSourceComplete('invoices:' + type))
+      ? mergedInvoiceSnapshot('invoices')
+      : readForInvoiceCount(() => getDocsFromServer(query(collection(db, 'invoices'), where('subType', 'in', ['ملازم فردية', 'محاضرات فردية'])))),
+    readMergedInvoiceSource('vipRegistrations')
+  ]);
+  const excludedCount = excluded.docs.filter(doc => {
+    const row = doc.data();
+    return (invoiceSubscriptions.has('invoices') || numberIsQueryable(row.num))
+      && (row.subType === 'ملازم فردية' || row.subType === 'محاضرات فردية');
+  }).length;
+  const vipRows = buildInvoiceRows([
+    emptyInvoiceSnapshot(), emptyInvoiceSnapshot(), invoiceSnapshots.users, invoiceSnapshots.subscriptions, vip
+  ]);
+  const linked = new Set();
+  for (let offset = 0; offset < vipRows.length; offset += 30) {
+    const ids = vipRows.slice(offset, offset + 30).map(row => row.id);
+    const matches = await readForInvoiceCount(() => getDocsFromServer(query(collection(db, 'invoices'), where('vipRegistrationId', 'in', ids))));
+    matches.docs.forEach(doc => linked.add(doc.data().vipRegistrationId));
+  }
+  return total - excludedCount + invoiceSnapshots[portalSource].docs.length + vipRows.length - linked.size;
+}
+
+async function readMergedInvoiceSource(name) {
+  if (invoiceSubscriptions.has(name)) return readInvoiceCountSource(name);
+  const loaded = Object.fromEntries(await Promise.all(Object.keys(numberRanges).map(async type => {
+    const key = name + ':' + type;
+    return [key, await readInvoiceCountSource(key)];
+  })));
+  return mergedInvoiceSnapshot(name, loaded);
+}
+
+async function countFilteredInvoices() {
+  const [invoices, vip] = await Promise.all(['invoices', 'vipRegistrations'].map(readMergedInvoiceSource));
+  return matchingInvoices(buildInvoiceRows([
+    invoices, invoiceSnapshots[portalSource], invoiceSnapshots.users, invoiceSnapshots.subscriptions, vip
+  ])).length;
+}
+
+async function fetchInvoiceTotal(filtered) {
+  if (filtered) return countFilteredInvoices();
+  try {
+    return await countUnfilteredInvoices();
+  } catch (error) {
+    if (error.code !== 'failed-precondition' && error.code !== 'unimplemented') throw error;
+    return countFilteredInvoices();
+  }
+}
+
+function scheduleInvoicePageCount() {
+  if (!pageActive || invoiceQuotaError || !legacyCoverageReady || !navigator.onLine || countTimer || exactCountPending || invoicePageTotal !== null
+    || countRevision === failedCountRevision) return;
+  const filtered = invoiceFilterIds.some(id => document.getElementById(id).value.trim());
+  countTimer = setTimeout(async () => {
+    countTimer = null;
+    if (pageLoading || invoicePageTotal !== null) return;
+    const revision = countRevision;
+    exactCountPending = true;
+    try {
+      const total = await fetchInvoiceTotal(filtered);
+      if (revision === countRevision && pageActive) {
+        invoicePageTotal = Math.max(1, Math.ceil(total / invoicePageSize));
+      }
+    } catch (error) {
+      failedCountRevision = revision;
+      pageCountError = error;
+      console.warn('Could not count invoice pages:', error);
+    } finally {
+      exactCountPending = false;
+      if (pageActive) {
+        updateInvoicePagination();
+        if (revision !== countRevision) scheduleInvoicePageCount();
+      }
+    }
+  }, filtered ? 400 : 0);
+}
+
+for (const [id, direction] of [['invoice-prev-page', -1], ['invoice-next-page', 1]]) {
+  document.getElementById(id).addEventListener('click', () => {
+    invoicePage += direction;
+    pageLoading = true;
+    updateInvoicePagination();
+    loadInvoices();
+  });
+}
+
+function matchingInvoices(rows) {
   const invoiceNum = document.getElementById('filter-invoice-num').value.trim();
   const subType = document.getElementById('filter-type').value;
   const grade = document.getElementById('filter-grade').value;
@@ -868,13 +1248,13 @@ function filterInvoices() {
   let linkedStudents = [];
   // إذا تم البحث برقم هاتف أو اسم طالب، اجمع كل القيم المرتبطة
   if (phone) {
-    linkedPhones = allInvoices.filter(inv => inv.phone && inv.phone.includes(phone)).map(inv => inv.phone);
+    linkedPhones = rows.filter(inv => inv.phone && inv.phone.includes(phone)).map(inv => inv.phone);
   }
   if (student) {
-    linkedStudents = allInvoices.filter(inv => inv.student && inv.student.includes(student)).map(inv => inv.student);
+    linkedStudents = rows.filter(inv => inv.student && inv.student.includes(student)).map(inv => inv.student);
   }
-  filteredInvoices = allInvoices.filter(inv => {
-    const matchNum = !invoiceNum || (inv.num + '' === invoiceNum);
+  return rows.filter(inv => {
+    const matchNum = !invoiceNum || invoiceNumberValue(inv.num) === Number(invoiceNum);
     const matchSubType = !subType || inv.subType === subType;
     const matchGrade = !grade || inv.grade === grade;
     const matchStudyType = !studyType || inv.studyType === studyType;
@@ -885,7 +1265,6 @@ function filterInvoices() {
     const matchRecipient = !recipient || (inv.recipient && inv.recipient.includes(recipient)); // شرط فلترة المستلم
     return matchNum && matchSubType && matchGrade && matchStudyType && matchStudent && matchPhone && matchRecipient;
   });
-  renderInvoicesTable();
 }
 
 // عرض نافذة تفاصيل الفاتورة
@@ -1716,16 +2095,31 @@ function showNotification(msg, type = 'info') {
 }
 
 // --- تصدير الفواتير إلى Excel ---
+async function readAllInvoiceSources() {
+  const [invoices, registrations, vip] = await Promise.all(
+    Object.keys(invoiceNumberFields).map(name => getDocs(collection(db, name)).catch(error => {
+      if (name === 'vipRegistrations' && error.code === 'permission-denied') return emptyInvoiceSnapshot();
+      throw error;
+    }))
+  );
+  return [
+    invoices, registrations, invoiceSnapshots.users ?? emptyInvoiceSnapshot(),
+    invoiceSnapshots.subscriptions ?? emptyInvoiceSnapshot(), vip
+  ];
+}
+
 const exportExcelBtn = document.getElementById('export-excel-btn');
 if (exportExcelBtn) {
-  exportExcelBtn.onclick = function () {
+  exportExcelBtn.onclick = async function () {
+    exportExcelBtn.disabled = true;
     try {
-      if (!filteredInvoices.length) {
+      const results = matchingInvoices(buildInvoiceRows(await readAllInvoiceSources()));
+      if (!results.length) {
         showNotification('لا توجد بيانات لتصديرها', 'error');
         return;
       }
       // تجهيز البيانات
-      const data = filteredInvoices.map(inv => ({
+      const data = results.map(inv => ({
         'رقم الفاتورة': inv.num,
         'اسم الطالب': inv.student,
         'رقم الهاتف': inv.phone,
@@ -1747,6 +2141,8 @@ if (exportExcelBtn) {
       showNotification('تم تصدير الفواتير إلى Excel بنجاح', 'success');
     } catch (e) {
       showNotification('حدث خطأ أثناء التصدير: ' + e.message, 'error');
+    } finally {
+      exportExcelBtn.disabled = false;
     }
   };
 }
@@ -1759,7 +2155,10 @@ document.querySelectorAll('[data-invoice-view]').forEach(button => {
   });
 });
 
-window.addEventListener("DOMContentLoaded", loadInvoices);
+window.addEventListener("DOMContentLoaded", () => {
+  pageActive = true;
+  loadInvoices();
+});
 // تفعيل اختصارات لوحة المفاتيح
 window.addEventListener('keydown', function (e) {
   // Ctrl+F للتركيز على البحث عن اسم الطالب

@@ -7,9 +7,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>الفواتير</title>
   <link rel="stylesheet" href="css/main.css?v=sidebar-v5" />
-  <link rel="stylesheet" href="css/invoices.css?v=invoices-balance-columns-v2" />
   <link rel="stylesheet" href="css/look-theme.css?v=look-v6" />
-  <link rel="stylesheet" href="css/invoices.css?v=invoices-balance-columns-v2" />
+  <link rel="stylesheet" href="css/invoices.css?v=student-pages-v3" />
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.2/css/all.min.css" />
   <style>
     .invoice-summary-card{background:#fff;border:1px solid #d7e5f2;border-radius:12px;padding:14px 18px;box-shadow:0 3px 12px #1b4c7a12}
@@ -137,7 +136,7 @@
     <table id="invoices-table">
       <thead>
         <tr>
-          <th>رقم الفاتورة</th>
+          <th aria-sort="ascending">رقم الفاتورة <span aria-hidden="true">↑</span></th>
           <th>اسم الطالب</th>
           <th>رقم الهاتف</th>
           <th>العناصر</th>
@@ -160,6 +159,13 @@
       </tbody>
     </table>
     <div id="invoice-cards" class="invoice-cards" hidden></div>
+    <nav class="invoice-pagination" aria-label="صفحات الطلاب المشتركين">
+      <button type="button" id="invoice-prev-page" disabled><i class="fas fa-chevron-right" aria-hidden="true"></i> السابق</button>
+      <div class="invoice-page-summary">
+        <span id="invoice-page-label" role="status">الصفحة 1 من …</span>
+      </div>
+      <button type="button" id="invoice-next-page" disabled>التالي <i class="fas fa-chevron-left" aria-hidden="true"></i></button>
+    </nav>
     <div id="invoice-details-modal" style="display:none;">
       <!-- تفاصيل الفاتورة تظهر هنا -->
       <div style="text-align:center;margin-bottom:12px;">
@@ -192,7 +198,7 @@
   <script type="module" src="js/header.js?v=permissions-v11"></script>
   <script src="js/electron-nav.js"></script>
   <script src="js/mobile-dropdown-menu.js"></script>
-  <script type="module" src="js/invoices.js?v=portal-installments-v2"></script>
+  <script type="module" src="js/invoices.js?v=invoice-number-order-v2"></script>
   <script type="module" src="js/help.js"></script>
   <script src="js/notifications.js"></script>
   <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>

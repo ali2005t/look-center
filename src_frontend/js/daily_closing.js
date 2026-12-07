@@ -4,8 +4,106 @@ import { db } from "./firebase.js";
 import { collection, getDoc, getDocs, onSnapshot, addDoc, serverTimestamp, updateDoc, doc, query, where, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 const auth = getAuth();
-let dailyRealtimeStarted = false;
 let dailyLoadRequestId = 0;
+let dailyRealtimeReady = false;
+let dailyRealtimePromise = null;
+let dailyReloadScheduled = false;
+const dailySnapshots = Object.create(null);
+const dailyRealtimeCollections = ['invoices', 'studentPortalPayments', 'studentRegistrations', 'users'];
+const dailyPendingServerSnapshots = new Set(dailyRealtimeCollections);
+const dailyRealtimeFailures = new Set();
+
+function renderDailySyncStatus() {
+  let status = document.getElementById('firestore-freshness-status');
+  if (!status) {
+    status = document.createElement('div');
+    status.id = 'firestore-freshness-status';
+    status.setAttribute('role', 'status');
+    status.setAttribute('aria-live', 'polite');
+    status.style.cssText = 'position:fixed;bottom:12px;left:12px;z-index:11000;max-width:min(420px,calc(100vw - 24px));padding:8px 12px;border:1px solid #e0ad36;border-radius:6px;background:#fff8df;color:#4d3b08;font-size:13px;font-weight:600;direction:rtl;box-shadow:0 2px 8px rgba(0,0,0,.14);pointer-events:none;';
+    document.body.appendChild(status);
+  }
+  const isStale = !navigator.onLine || dailyPendingServerSnapshots.size > 0 || dailyRealtimeFailures.size > 0;
+  status.textContent = !navigator.onLine
+    ? 'الاتصال غير متاح؛ البيانات المعروضة قد تكون قديمة.'
+    : dailyRealtimeFailures.size > 0 ? 'تعذر استمرار التحديث اللحظي؛ حدّث الصفحة للتحقق من أحدث البيانات.'
+    : isStale ? 'جارٍ مزامنة البيانات مع الخادم؛ قد تكون البيانات المعروضة من الذاكرة.' : '';
+  status.hidden = !isStale;
+}
+
+function recordDailySnapshotStatus(collectionName, snapshot) {
+  if (snapshot.metadata?.fromCache === false) dailyPendingServerSnapshots.delete(collectionName);
+  else dailyPendingServerSnapshots.add(collectionName);
+  renderDailySyncStatus();
+}
+
+window.addEventListener('offline', () => {
+  dailyRealtimeCollections.forEach(collectionName => dailyPendingServerSnapshots.add(collectionName));
+  renderDailySyncStatus();
+});
+
+window.addEventListener('online', () => {
+  dailyRealtimeCollections.forEach(collectionName => dailyPendingServerSnapshots.add(collectionName));
+  renderDailySyncStatus();
+});
+
+function emptyDailySnapshot() {
+  return { docs: [], forEach: callback => {} };
+}
+
+function scheduleDailyRefresh() {
+  if (!dailyRealtimeReady || dailyReloadScheduled) return;
+  dailyReloadScheduled = true;
+  setTimeout(() => {
+    dailyReloadScheduled = false;
+    const from = document.getElementById('filter-date-from')?.value || null;
+    const to = document.getElementById('filter-date-to')?.value || from;
+    loadDailyClosingData(from, to);
+  }, 0);
+}
+
+function subscribeDailyCollection(collectionName) {
+  return new Promise((resolve, reject) => {
+    let initialized = false;
+    onSnapshot(collection(db, collectionName), { includeMetadataChanges: true }, snapshot => {
+      dailySnapshots[collectionName] = snapshot;
+      recordDailySnapshotStatus(collectionName, snapshot);
+      if (initialized) {
+        scheduleDailyRefresh();
+      } else {
+        initialized = true;
+        resolve();
+      }
+    }, async error => {
+      console.warn(`Could not listen to ${collectionName}:`, error);
+      dailyRealtimeFailures.add(collectionName);
+      renderDailySyncStatus();
+      if (initialized) return;
+      initialized = true;
+      try {
+        dailySnapshots[collectionName] = await getDocs(collection(db, collectionName));
+        recordDailySnapshotStatus(collectionName, dailySnapshots[collectionName]);
+      } catch (fallbackError) {
+        reject(fallbackError);
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+function startDailyRealtime() {
+  if (dailyRealtimePromise) return dailyRealtimePromise;
+  dailyRealtimePromise = Promise.all([
+    subscribeDailyCollection('invoices'),
+    subscribeDailyCollection('studentPortalPayments'),
+    subscribeDailyCollection('studentRegistrations'),
+    subscribeDailyCollection('users')
+  ]).then(() => {
+    dailyRealtimeReady = true;
+  });
+  return dailyRealtimePromise;
+}
 
 // Debug Firestore initialization and connection issues
 console.log("Firestore DB instance:", db);
@@ -442,12 +540,12 @@ async function loadDailyClosingData(dateFrom = null, dateTo = dateFrom) {
     console.log("Date range:", todayStart, "to", todayEnd);
     
     // جلب الفواتير لليوم المحدد
-    const [invoicesSnapshot, portalPaymentsSnapshot, portalRegistrationsSnapshot, usersSnapshot] = await Promise.all([
-      getDocs(collection(db, "invoices")),
-      getDocs(collection(db, "studentPortalPayments")),
-      getDocs(collection(db, "studentRegistrations")),
-      getDocs(collection(db, "users"))
-    ]);
+    await startDailyRealtime();
+    if (!isLatestRequest()) return;
+    const invoicesSnapshot = dailySnapshots.invoices;
+    const portalPaymentsSnapshot = dailySnapshots.studentPortalPayments;
+    const portalRegistrationsSnapshot = dailySnapshots.studentRegistrations;
+    const usersSnapshot = dailySnapshots.users;
     if (!isLatestRequest()) return;
     const userIdentity = createUserIdentityResolver(usersSnapshot.docs);
     const portalRegistrations = new Map(portalRegistrationsSnapshot.docs.map(registrationDoc => [registrationDoc.id, { ...registrationDoc.data(), id: registrationDoc.id }]));
@@ -758,7 +856,12 @@ async function loadDailyClosingData(dateFrom = null, dateTo = dateFrom) {
     updateDailySummaryFromInvoices(invoicesByUser, invoicesSnapshot, displayUsers.length);
     
     // تحديث جدول فودافون كاش
-    loadVodafoneInvoices(startValue, endValue);
+    await loadVodafoneInvoices(startValue, endValue, {
+      invoicesSnapshot,
+      portalPaymentsSnapshot,
+      portalRegistrationsSnapshot,
+      usersSnapshot
+    });
     
   } catch (error) {
     if (!isLatestRequest()) return;
@@ -796,18 +899,6 @@ window.addEventListener("DOMContentLoaded", () => {
   // تحميل بيانات اليوم الحالي تلقائياً
   loadDailyClosingData(fromInput?.value || null, toInput?.value || fromInput?.value || null);
 
-  if (!dailyRealtimeStarted) {
-    dailyRealtimeStarted = true;
-    const refreshToday = () => loadDailyClosingData(document.getElementById('filter-date-from')?.value || null, document.getElementById('filter-date-to')?.value || null);
-    onSnapshot(collection(db, 'studentPortalPayments'), refreshToday);
-    onSnapshot(collection(db, 'studentRegistrations'), refreshToday);
-    onSnapshot(collection(db, 'invoices'), refreshToday);
-  }
-  
-  // تحميل فواتير فودافون كاش بعد تحميل البيانات الرئيسية
-  setTimeout(() => {
-    loadVodafoneInvoices();
-  }, 500);
 });
 
 // Ensure DOM elements are initialized before calling summary functions
@@ -1170,12 +1261,11 @@ async function showUserInvoices(username, dateFrom, dateTo = dateFrom) {
     const todayStart = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate(), 0, 0, 0);
     const todayEnd = new Date(endDate.getFullYear(), endDate.getMonth(), endDate.getDate(), 23, 59, 59, 999);
     
-    const [invoicesSnapshot, portalPaymentsSnapshot, portalRegistrationsSnapshot, usersSnapshot] = await Promise.all([
-      getDocs(collection(db, "invoices")),
-      getDocs(collection(db, "studentPortalPayments")),
-      getDocs(collection(db, "studentRegistrations")),
-      getDocs(collection(db, "users"))
-    ]);
+    await startDailyRealtime();
+    const invoicesSnapshot = dailySnapshots.invoices;
+    const portalPaymentsSnapshot = dailySnapshots.studentPortalPayments;
+    const portalRegistrationsSnapshot = dailySnapshots.studentRegistrations;
+    const usersSnapshot = dailySnapshots.users;
     const userIdentity = createUserIdentityResolver(usersSnapshot.docs);
     const userInvoices = [];
     
@@ -1495,7 +1585,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // دالة تحميل فواتير فودافون كاش
-async function loadVodafoneInvoices(dateFrom = null, dateTo = dateFrom) {
+async function loadVodafoneInvoices(dateFrom = null, dateTo = dateFrom, sourceSnapshots = null) {
   try {
     const fromValue = dateFrom || document.getElementById('filter-date-from')?.value || localDateInputValue();
     const toValue = dateTo || document.getElementById('filter-date-to')?.value || fromValue;
@@ -1506,12 +1596,11 @@ async function loadVodafoneInvoices(dateFrom = null, dateTo = dateFrom) {
     if (Number.isNaN(todayStart.getTime()) || Number.isNaN(todayEnd.getTime()) || todayStart > todayEnd) return;
     
     // جلب فواتير الكاشير ومدفوعات بوابة الطلاب المسددة بفودافون كاش.
-    const [invoicesSnapshot, portalPaymentsSnapshot, portalRegistrationsSnapshot, usersSnapshot] = await Promise.all([
-      getDocs(collection(db, 'invoices')),
-      getDocs(collection(db, 'studentPortalPayments')),
-      getDocs(collection(db, 'studentRegistrations')),
-      getDocs(collection(db, 'users'))
-    ]);
+    await startDailyRealtime();
+    const invoicesSnapshot = sourceSnapshots?.invoicesSnapshot || dailySnapshots.invoices;
+    const portalPaymentsSnapshot = sourceSnapshots?.portalPaymentsSnapshot || dailySnapshots.studentPortalPayments;
+    const portalRegistrationsSnapshot = sourceSnapshots?.portalRegistrationsSnapshot || dailySnapshots.studentRegistrations;
+    const usersSnapshot = sourceSnapshots?.usersSnapshot || dailySnapshots.users;
     const portalRegistrations = new Map(portalRegistrationsSnapshot.docs.map(item => [item.id, { ...item.data(), id: item.id }]));
     const userIdentity = createUserIdentityResolver(usersSnapshot.docs);
     const vodafoneInvoices = [];

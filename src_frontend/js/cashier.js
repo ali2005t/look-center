@@ -1639,10 +1639,17 @@ async function submitCashierOffer() {
   if (!offer || !student || !phoneKey || !['انتظام', 'انتساب'].includes(studyType)) {
     return showNotification('اختار العرض وأكمل بيانات الطالب وطريقة الدراسة.', 'error');
   }
-  if (payment === 'تقسيط') return showNotification('اختار نقدي أو فودافون كاش لبيع العرض.', 'error');
+  const installment = payment === '\u062a\u0642\u0633\u064a\u0637' ? {
+    total: document.getElementById('installment-total')?.value || '',
+    paid: document.getElementById('installment-paid')?.value || '',
+    remaining: document.getElementById('installment-remaining')?.value || ''
+  } : null;
   offerSaving = true;
   offerList.querySelectorAll('button[data-offer-id]').forEach(button => { button.disabled = true; });
-  const requestDetails = JSON.stringify([offer.id, offer.price, student, phone, grade, studyType, payment]);
+  const requestDetails = JSON.stringify([
+    offer.id, offer.price, student, phone, grade, studyType, payment,
+    installment?.total || '', installment?.paid || '', installment?.remaining || ''
+  ]);
   if (offerRequestDetails !== requestDetails) offerRequestId = undefined;
   offerRequestDetails = requestDetails;
   offerRequestId ??= doc(collection(db, 'invoices')).id;
@@ -1670,7 +1677,7 @@ async function submitCashierOffer() {
     await fetchNextInvoiceNumber();
     const { courseInvoice, bookletInvoice } = await saveOfferSale({
       requestId: offerRequestId, invoiceNumber: nextInvoiceNumber, offer, student, phone, phoneKey, grade, studyType, payment,
-      recipient: currentRecipient || '-', employeeId: auth.currentUser?.uid
+      recipient: currentRecipient || '-', employeeId: auth.currentUser?.uid, installment
     });
     nextInvoiceNumber = Math.max(nextInvoiceNumber, Number(bookletInvoice.num) + 1);
     window.lastSavedInvoice = courseInvoice;

@@ -51,6 +51,10 @@ export async function recordInstallmentPayment({ invoiceId, collectionName = 'in
     if (!snapshot.exists()) throw new Error('الفاتورة غير موجودة');
     const registrationSnapshot = registrationRef ? await transaction.get(registrationRef) : null;
     const invoice = snapshot.data();
+    const linkedInvoiceRef = invoice.linkedInvoiceId
+      ? doc(db, collectionName, invoice.linkedInvoiceId)
+      : null;
+    const linkedSnapshot = linkedInvoiceRef ? await transaction.get(linkedInvoiceRef) : null;
     const summary = getInstallmentSummary(invoice);
     const isInstallment = isInstallmentInvoice({
       ...invoice,
@@ -87,8 +91,25 @@ export async function recordInstallmentPayment({ invoiceId, collectionName = 'in
       installment,
       paidAmount: paid,
       amountCollected: paid,
-      paymentStatus: remaining <= 0 ? 'paid' : 'partial'
+      paymentStatus: remaining <= 0 ? 'paid' : 'partial',
+      ...(invoice.offer
+        ? {
+            offerPayments: [
+              ...(Array.isArray(invoice.offerPayments) ? invoice.offerPayments : []),
+              paymentEntry
+            ]
+          }
+        : {})
     });
+    if (linkedInvoiceRef && linkedSnapshot?.exists()) {
+      transaction.update(linkedInvoiceRef, {
+        payment: '\u062a\u0642\u0633\u064a\u0637',
+        installment,
+        paidAmount: paid,
+        amountCollected: paid,
+        paymentStatus: remaining <= 0 ? 'paid' : 'partial'
+      });
+    }
     if (registrationRef && registrationSnapshot?.exists()) {
       transaction.update(registrationRef, {
         payment: '\u062a\u0642\u0633\u064a\u0637',

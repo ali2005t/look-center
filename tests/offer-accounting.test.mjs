@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { invoiceCollectionAmount } from '../src_frontend/js/offer-accounting.mjs';
+import { invoiceCollectionAmount, normalizeOfferInstallment } from '../src_frontend/js/offer-accounting.mjs';
 
 test('offer cash collection only includes recorded new payments', () => {
   assert.equal(invoiceCollectionAmount({
@@ -24,4 +24,26 @@ test('legacy non-offer closing keeps the existing item totals', () => {
 
 test('offer with no recorded payment has no collection', () => {
   assert.equal(invoiceCollectionAmount({ offer: { price: 750 }, items: [{ price: 750 }] }), 0);
+});
+
+test('offer installment is normalized from the offer price', () => {
+  assert.deepEqual(normalizeOfferInstallment('\u062a\u0642\u0633\u064a\u0637', 750, {
+    total: '750',
+    paid: '200',
+    remaining: '550'
+  }), {
+    total: 750,
+    paid: 200,
+    remaining: 550,
+    paidAll: false,
+    paymentStatus: 'partial',
+    payments: []
+  });
+});
+
+test('offer installment rejects paid amount above the offer price', () => {
+  assert.throws(
+    () => normalizeOfferInstallment('\u062a\u0642\u0633\u064a\u0637', 750, { total: '750', paid: '800' }),
+    /راجع/
+  );
 });

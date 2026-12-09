@@ -1,5 +1,6 @@
 import { db } from './firebase.js';
 import { collection, doc, getDocs, query, runTransaction, Timestamp, where } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { normalizeOfferInstallment } from './offer-accounting.mjs';
 
 export async function loadActiveOffers(grade) {
   const [offers, catalog] = await Promise.all([
@@ -16,9 +17,9 @@ export async function loadActiveOffers(grade) {
   });
 }
 
-export async function saveOfferSale({ requestId, invoiceNumber, offer, student, phone, phoneKey, grade, studyType, payment, recipient, employeeId }) {
+export async function saveOfferSale({ requestId, invoiceNumber, offer, student, phone, phoneKey, grade, studyType, payment, recipient, employeeId, installment }) {
   if (!student || !phoneKey || !grade || !employeeId || !Number.isInteger(Number(invoiceNumber)) || Number(invoiceNumber) < 1 ||
-      !['نقدي', 'فودافون كاش'].includes(payment)) {
+      !['نقدي', 'فودافون كاش', '\u062a\u0642\u0633\u064a\u0637'].includes(payment)) {
     throw new Error('راجع بيانات الطالب وطريقة الدفع.');
   }
   const offerRef = doc(db, 'offers', offer.id);
@@ -67,6 +68,8 @@ export async function saveOfferSale({ requestId, invoiceNumber, offer, student, 
     if (!Number.isFinite(price) || price < 0 || !Number.isFinite(originalPrice) || price > originalPrice) {
       throw new Error('سعر العرض أو مكوناته غير صالح.');
     }
+    const normalizedInstallment = normalizeOfferInstallment(payment, price, installment);
+    const amountCollected = normalizedInstallment ? normalizedInstallment.paid : price;
     const courseInvoiceNumber = Number(invoiceNumber);
     const bookletInvoiceNumber = courseInvoiceNumber + 1;
     const offerDetails = { id: offer.id, name: latest.name, originalPrice, price, kind: 'sale', previousPaid: 0 };
@@ -79,7 +82,12 @@ export async function saveOfferSale({ requestId, invoiceNumber, offer, student, 
       courseInvoiceNumber,
       bookletInvoiceId: bookletInvoiceRef.id,
       bookletInvoiceNumber,
-      amountCollected: price
+      amountCollected,
+      paidAmount: amountCollected,
+      paymentStatus: normalizedInstallment
+        ? normalizedInstallment.paymentStatus
+        : 'paid',
+      ...(normalizedInstallment ? { installment: normalizedInstallment } : {})
     };
     const courseInvoice = {
       ...sharedDetails,
@@ -89,7 +97,9 @@ export async function saveOfferSale({ requestId, invoiceNumber, offer, student, 
       linkedInvoiceId: bookletInvoiceRef.id,
       linkedInvoiceNumber: bookletInvoiceNumber,
       items: [{ id: offer.courseId, name: course.name, type: course.type, price: 0 }],
-      offerPayments: [{ amount: price, payment, recipient, employeeId, date }]
+      offerPayments: amountCollected > 0
+        ? [{ amount: amountCollected, payment: payment === '\u062a\u0642\u0633\u064a\u0637' ? '\u062a\u0642\u0633\u064a\u0637' : payment, recipient, employeeId, date }]
+        : []
     };
     const bookletInvoice = {
       ...sharedDetails,
